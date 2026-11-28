@@ -143,6 +143,51 @@ class FriendService {
         $stmt->execute([':me' => $me]);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
+
+    public function mutualFriends(int $userA, int $userB) {
+        // Get friends of user A
+        $friendsA = [];
+        $sqlA = "(
+            SELECT u.id, u.display_name, u.email, u.avatar, f.created_at
+            FROM friendships f
+            JOIN users u ON u.id = f.user_b
+            WHERE f.user_a = :me1
+        )
+        UNION
+        (
+            SELECT u.id, u.display_name, u.email, u.avatar, f.created_at
+            FROM friendships f
+            JOIN users u ON u.id = f.user_a
+            WHERE f.user_b = :me2
+        )";
+        $stmt = $this->pdo->prepare($sqlA);
+        $stmt->execute([':me1' => $userA, ':me2' => $userA]);
+        $friendsA = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        
+        // Get friends of user B
+        $friendsB = [];
+        $stmt = $this->pdo->prepare($sqlA);
+        $stmt->execute([':me1' => $userB, ':me2' => $userB]);
+        $friendsB = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        
+        // Find mutual friends by comparing IDs
+        $mutualFriends = [];
+        $friendIdsA = array_column($friendsA, 'id');
+        $friendIdsB = array_column($friendsB, 'id');
+        
+        foreach ($friendsA as $friend) {
+            if (in_array($friend['id'], $friendIdsB)) {
+                $mutualFriends[] = $friend;
+            }
+        }
+        
+        // Sort by created_at DESC
+        usort($mutualFriends, function($a, $b) {
+            return strtotime($b['created_at']) - strtotime($a['created_at']);
+        });
+        
+        return $mutualFriends;
+    }
 }
 
 // Helper: resolve current user (same approach as messages/profile)
@@ -347,6 +392,20 @@ function listFriendsController() {
     $service = new FriendService($pdo);
     $list = $service->listFriends((int)$user['id']);
     return friend_json_response(['success' => true, 'message' => 'Friends list', 'data' => $list]);
+}
+
+function mutualFriendsController($targetUserId) {
+    global $pdo;
+    $user = friends_current_user();
+    if (!$user) return friend_json_response(['success' => false, 'message' => 'Authentication required'], 401);
+
+    $service = new FriendService($pdo);
+    if (!$service->userExists((int)$targetUserId)) {
+        return friend_json_response(['success' => false, 'message' => 'Target user not found'], 404);
+    }
+
+    $mutualFriends = $service->mutualFriends((int)$user['id'], (int)$targetUserId);
+    return friend_json_response(['success' => true, 'message' => 'Mutual friends', 'data' => $mutualFriends]);
 }
 
 function incomingRequestsController() {

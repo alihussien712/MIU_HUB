@@ -1,15 +1,21 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import axios from '../api/api';
+import axios, { API_URL } from '../api/api';
 import { 
   FiSearch, FiPlus, FiMapPin, FiClock, FiHeart, FiLogOut,
-  FiMessageCircle, FiShare2, FiBookmark, FiMoreHorizontal, 
+  FiMessageCircle, FiMoreHorizontal, 
   FiX, FiRefreshCw, FiAlertCircle, FiBell, FiSend,
-  FiLayers, FiLifeBuoy, FiTrendingUp, FiCalendar
+  FiLayers, FiLifeBuoy, FiTrendingUp, FiCalendar, FiChevronDown, FiRepeat, FiCheckCircle
 } from 'react-icons/fi';
 import { FaHeart } from 'react-icons/fa';
 import { PostSkeleton } from '../components/Skeleton';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useToast } from '../components/Toast/Toast';
+import ImageModal from '../components/ImageModal';
+import CategoryButton from '../components/CategoryButton';
+import PostHeader from '../components/PostHeader';
+import RepostBanner from '../components/RepostBanner';
+import Avatar from '../components/Avatar';
+import { on, off } from '../realtime/socket';
 
 const POLLING_INTERVAL = 300000;
 
@@ -79,6 +85,16 @@ const formatEventDate = (value) => {
 
 const getAvatarLetter = (name = '') => (name?.trim()?.[0] || 'U').toUpperCase();
 
+/**
+ * Format post timestamp for display
+ * 
+ * Converts a Unix timestamp to a human-readable format showing relative time.
+ * Displays "Today", "Yesterday", or formatted date with time.
+ * Includes clock icon for visual enhancement.
+ * 
+ * @param {number} timestamp - Unix timestamp to format
+ * @returns {JSX.Element} Formatted date/time with clock icon
+ */
 const formatPostDate = (timestamp) => {
   const now = new Date();
   const postDate = new Date(timestamp * 1000);
@@ -97,6 +113,16 @@ const formatPostDate = (timestamp) => {
   }
 };
 
+/**
+ * Format comment timestamp for display
+ * 
+ * Converts a Unix timestamp to a relative time format for comments.
+ * Shows "Just now", minutes, hours, days ago, or formatted date.
+ * Optimized for comment display with shorter format.
+ * 
+ * @param {number} timestamp - Unix timestamp to format
+ * @returns {string} Relative time string (e.g., "5m ago", "2h ago")
+ */
 const formatCommentTimestamp = (timestamp) => {
   if (!timestamp) return 'Just now';
   const now = Date.now();
@@ -113,14 +139,16 @@ const formatCommentTimestamp = (timestamp) => {
   return created.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 };
 
-const getFullImageUrl = (imagePath) => {
-  if (!imagePath || imagePath.startsWith('http') || imagePath.startsWith('blob:')) {
-    return imagePath;
-  }
-  return `http://localhost:8000/${imagePath.replace(/^[\/\\]+/, '')}`;
-};
+const IMAGE_BASE_URL = API_URL.replace(/\/api\/?$/, '');
 
-export default function Home({ onLogout, user, searchQuery }) {
+const getFullImageUrl = (imagePath) => {
+	  if (!imagePath || imagePath.startsWith('http') || imagePath.startsWith('blob:')) {
+	    return imagePath;
+	  }
+	  return `${IMAGE_BASE_URL}/${imagePath.replace(/^[\/\\]+/, '')}`;
+	};
+
+export default function Home({ onLogout, user, searchQuery, onViewPost }) {
   const [posts, setPosts] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -129,18 +157,29 @@ export default function Home({ onLogout, user, searchQuery }) {
   const [events, setEvents] = useState([]);
   const [sidebarLoading, setSidebarLoading] = useState({ trending: false, events: false });
   const [sidebarError, setSidebarError] = useState(null);
+  const [sidebarTab, setSidebarTab] = useState('events');
   const [selectedImage, setSelectedImage] = useState(null);
   const [hasNewPosts, setHasNewPosts] = useState(false);
   const [error, setError] = useState(null);
   const [likeStatus, setLikeStatus] = useState({});
   const [likeCount, setLikeCount] = useState({});
   const [isLiking, setIsLiking] = useState({});
+  const [repostStatus, setRepostStatus] = useState({});
+  const [repostCount, setRepostCount] = useState({});
+  const [isReposting, setIsReposting] = useState({});
+  const [repostInfo, setRepostInfo] = useState({});
+  const [lostFoundClaims, setLostFoundClaims] = useState({});
+  const [isClaiming, setIsClaiming] = useState({});
+  const [claimStatus, setClaimStatus] = useState({});
   const [scrollGlow, setScrollGlow] = useState(0);
   const [comments, setComments] = useState({});
   const [commentInput, setCommentInput] = useState({});
   const [commentCount, setCommentCount] = useState({});
   const [isCommenting, setIsCommenting] = useState({});
   const [expandedComments, setExpandedComments] = useState({});
+  const [supportClicks, setSupportClicks] = useState({});
+  const [isSupporting, setIsSupporting] = useState({});
+  const [supportStatus, setSupportStatus] = useState({});
   const isMounted = useRef(true);
   const timeoutRef = useRef(null);
   const textareaRefs = useRef({});
@@ -169,6 +208,12 @@ export default function Home({ onLogout, user, searchQuery }) {
     node.scrollIntoView({ behavior: 'smooth', block: 'center' });
     setTimeout(() => node.classList.remove(...highlightClasses), 1200);
   }, [showError]);
+
+  const handleProfileClick = useCallback((userId) => {
+    if (!userId || !onViewPost) return;
+    // Use the parent's navigation method to properly set targetUserId
+    onViewPost({ type: 'profile', userId });
+  }, [onViewPost]);
 
   const hydrateLikeMetadata = useCallback(async (postList = []) => {
     if (!Array.isArray(postList) || postList.length === 0) return;
@@ -229,6 +274,38 @@ export default function Home({ onLogout, user, searchQuery }) {
     setCommentCount((prev) => ({ ...prev, ...counts }));
   }, []);
 
+  const hydrateRepostMetadata = useCallback(async (postList = []) => {
+    if (!Array.isArray(postList) || postList.length === 0) return;
+
+    const statusTargets = postList.slice(0, 50);
+    if (statusTargets.length === 0) return;
+
+    try {
+      const results = await Promise.allSettled(
+        statusTargets.map((post) =>
+          axios
+            .get(`/posts/${post.id}/repost/status`)
+            .then((res) => ({ id: post.id, reposted: !!res.data?.reposted }))
+        )
+      );
+
+      if (!isMounted.current) return;
+
+      const nextStatuses = {};
+      results.forEach((result) => {
+        if (result.status === 'fulfilled' && result.value) {
+          nextStatuses[result.value.id] = result.value.reposted;
+        }
+      });
+
+      if (Object.keys(nextStatuses).length) {
+        setRepostStatus((prev) => ({ ...prev, ...nextStatuses }));
+      }
+    } catch (statusError) {
+      console.warn('Failed to hydrate repost statuses', statusError);
+    }
+  }, []);
+
   const fetchPosts = useCallback(async (isRefresh = false) => {
     if (!isMounted.current) return;
     
@@ -268,6 +345,20 @@ export default function Home({ onLogout, user, searchQuery }) {
         setPosts(prev => [...processedPosts, ...prev]);
         setHasNewPosts(true);
         hydrateLikeMetadata(processedPosts);
+        hydrateRepostMetadata(processedPosts);
+        
+        // Load Lost & Found claims for Lost & Found posts
+        processedPosts.forEach(post => {
+          if (post.category === 'lost_found') {
+            loadLostFoundClaims(post.id);
+            loadClaimStatus(post.id);
+          }
+          // Load support data for Help & Support posts
+          if (post.category === 'help') {
+            loadSupportClicks(post.id);
+            loadSupportStatus(post.id);
+          }
+        });
         
         // Clear any existing timeout
         if (timeoutRef.current) {
@@ -283,6 +374,20 @@ export default function Home({ onLogout, user, searchQuery }) {
       } else {
         setPosts(processedPosts);
         hydrateLikeMetadata(processedPosts);
+        hydrateRepostMetadata(processedPosts);
+        
+        // Load Lost & Found claims for Lost & Found posts
+        processedPosts.forEach(post => {
+          if (post.category === 'lost_found') {
+            loadLostFoundClaims(post.id);
+            loadClaimStatus(post.id);
+          }
+          // Load support data for Help & Support posts
+          if (post.category === 'help') {
+            loadSupportClicks(post.id);
+            loadSupportStatus(post.id);
+          }
+        });
       }
       
       if (isMounted.current) {
@@ -371,12 +476,12 @@ export default function Home({ onLogout, user, searchQuery }) {
     };
   }, [fetchPosts, fetchSidebarData, scrollToTop]);
   
-  // Scroll to top when posts change (on refresh or new posts)
-  useEffect(() => {
-    if (posts.length > 0) {
-      scrollToTop();
-    }
-  }, [posts, scrollToTop]);
+  // Scroll to top when posts change (on refresh or new posts) - REMOVED to prevent scroll on repost
+  // useEffect(() => {
+  //   if (posts.length > 0) {
+  //     scrollToTop();
+  //   }
+  // }, [posts, scrollToTop]);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -389,6 +494,72 @@ export default function Home({ onLogout, user, searchQuery }) {
     handleScroll();
 
     return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  // Real-time repost event listener
+  useEffect(() => {
+    const handleRepostEvent = (data) => {
+      console.log('Repost event received:', data);
+      if (!data || !data.original_post_id) return;
+      
+      const postId = data.original_post_id;
+      
+      // Update repost status for the post
+      if (data.action === 'created') {
+        console.log('Updating repost status for post', postId);
+        setRepostStatus(prev => ({ ...prev, [postId]: true }));
+        setRepostInfo(prev => ({
+          ...prev,
+          [postId]: {
+            is_repost: true,
+            reposted_by_name: data.reposted_by_name,
+            reposted_by_id: data.reposted_by_user_id,
+            original_post_id: data.original_post_id,
+            created_at: data.created_at
+          }
+        }));
+      } else if (data.action === 'deleted') {
+        setRepostStatus(prev => ({ ...prev, [postId]: false }));
+        setRepostInfo(prev => {
+          const newInfo = { ...prev };
+          delete newInfo[postId];
+          return newInfo;
+        });
+      }
+      
+      // Update posts array to show/hide repost banner
+      setPosts(prevPosts => 
+        prevPosts.map(post => {
+          if (post.id === postId) {
+            if (data.action === 'created') {
+              console.log('Adding repost banner to post', postId);
+              return {
+                ...post,
+                is_repost: true,
+                reposted_by_name: data.reposted_by_name,
+                reposted_by_id: data.reposted_by_user_id
+              };
+            } else if (data.action === 'deleted') {
+              console.log('Removing repost banner from post', postId);
+              return {
+                ...post,
+                is_repost: false,
+                reposted_by_name: null,
+                reposted_by_id: null
+              };
+            }
+          }
+          return post;
+        })
+      );
+    };
+
+    // Register for repost events
+    on('repost', handleRepostEvent);
+
+    return () => {
+      off('repost', handleRepostEvent);
+    };
   }, []);
 
   const handleToggleLike = useCallback(async (postId) => {
@@ -423,6 +594,175 @@ export default function Home({ onLogout, user, searchQuery }) {
       setIsLiking((prev) => ({ ...prev, [postId]: false }));
     }
   }, [isLiking, likeStatus, likeCount]);
+
+  const handleToggleRepost = useCallback(async (postId) => {
+    if (!postId || isReposting[postId]) return;
+
+    const previouslyReposted = repostStatus[postId] ?? false;
+
+    setIsReposting((prev) => ({ ...prev, [postId]: true }));
+    setRepostStatus((prev) => ({ ...prev, [postId]: !previouslyReposted }));
+
+    try {
+      if (previouslyReposted) {
+        await axios.delete(`/posts/${postId}/repost`);
+        if (!isMounted.current) return;
+        setRepostStatus((prev) => ({ ...prev, [postId]: false }));
+        showSuccess('Repost removed');
+      } else {
+        const { data } = await axios.post(`/posts/${postId}/repost`);
+        if (!isMounted.current) return;
+        setRepostStatus((prev) => ({ ...prev, [postId]: true }));
+        showSuccess('Post reposted!');
+      }
+    } catch (repostError) {
+      console.error('Failed to toggle repost', repostError);
+      if (!isMounted.current) return;
+      setRepostStatus((prev) => ({ ...prev, [postId]: previouslyReposted }));
+      const errorMsg = repostError.response?.data?.error || 'Failed to repost';
+      showError(errorMsg);
+    } finally {
+      if (!isMounted.current) return;
+      setIsReposting((prev) => ({ ...prev, [postId]: false }));
+    }
+  }, [isReposting, repostStatus, showSuccess, showError]);
+
+  // Lost & Found Claims functionality
+  const loadLostFoundClaims = useCallback(async (postId) => {
+    if (!postId) return;
+    try {
+      const { data } = await axios.get(`/posts/${postId}/lost-found-claims`);
+      if (!isMounted.current) return;
+      setLostFoundClaims(prev => ({ ...prev, [postId]: data }));
+    } catch (error) {
+      console.warn('Failed to load Lost & Found claims:', error);
+    }
+  }, []);
+
+  const loadClaimStatus = useCallback(async (postId) => {
+    if (!postId) return;
+    try {
+      const { data } = await axios.get(`/posts/${postId}/lost-found-claims/status`);
+      if (!isMounted.current) return;
+      setClaimStatus(prev => ({ ...prev, [postId]: data.user_claims }));
+    } catch (error) {
+      console.warn('Failed to load claim status:', error);
+    }
+  }, []);
+
+  const handleToggleClaim = useCallback(async (postId, claimType) => {
+    if (!postId || isClaiming[postId]) return;
+
+    const userClaims = claimStatus[postId] || {};
+    const hasClaim = userClaims[claimType]?.claimed;
+
+    setIsClaiming(prev => ({ ...prev, [postId]: true }));
+
+    try {
+      if (hasClaim) {
+        // Remove claim
+        await axios.delete(`/posts/${postId}/lost-found-claims/${claimType}`);
+        if (!isMounted.current) return;
+        setClaimStatus(prev => ({
+          ...prev,
+          [postId]: {
+            ...prev[postId],
+            [claimType]: { claimed: false }
+          }
+        }));
+        showSuccess(`${claimType === 'found' ? 'Found' : 'Lost'} claim removed`);
+      } else {
+        // Add claim
+        await axios.post('/lost-found-claims', {
+          post_id: postId,
+          claim_type: claimType
+        });
+        if (!isMounted.current) return;
+        setClaimStatus(prev => ({
+          ...prev,
+          [postId]: {
+            ...prev[postId],
+            [claimType]: { claimed: true }
+          }
+        }));
+        showSuccess(`Marked as ${claimType === 'found' ? 'Found' : 'Lost'}!`);
+      }
+
+      // Reload claims for this post
+      loadLostFoundClaims(postId);
+    } catch (error) {
+      console.error('Failed to toggle claim:', error);
+      if (!isMounted.current) return;
+      const errorMsg = error.response?.data?.error || 'Failed to update claim';
+      showError(errorMsg);
+    } finally {
+      if (!isMounted.current) return;
+      setIsClaiming(prev => ({ ...prev, [postId]: false }));
+    }
+  }, [isClaiming, claimStatus, showSuccess, showError, loadLostFoundClaims]);
+
+  // Help & Support functionality
+  const loadSupportClicks = useCallback(async (postId) => {
+    if (!postId) return;
+    try {
+      const { data } = await axios.get(`/help-support/${postId}`);
+      if (!isMounted.current) return;
+      setSupportClicks(prev => ({ ...prev, [postId]: data }));
+    } catch (error) {
+      console.warn('Failed to load support clicks:', error);
+    }
+  }, []);
+
+  const loadSupportStatus = useCallback(async (postId) => {
+    if (!postId) return;
+    try {
+      const { data } = await axios.get(`/help-support/${postId}/status`);
+      if (!isMounted.current) return;
+      setSupportStatus(prev => ({ ...prev, [postId]: data.has_supported }));
+    } catch (error) {
+      console.warn('Failed to load support status:', error);
+    }
+  }, []);
+
+  const handleToggleSupport = useCallback(async (postId) => {
+    if (!postId || isSupporting[postId]) return;
+
+    const previouslySupported = supportStatus[postId] ?? false;
+
+    setIsSupporting(prev => ({ ...prev, [postId]: true }));
+
+    try {
+      if (previouslySupported) {
+        // Remove support
+        await axios.delete('/help-support', {
+          data: { post_id: postId, user_id: user?.id }
+        });
+        if (!isMounted.current) return;
+        setSupportStatus(prev => ({ ...prev, [postId]: false }));
+        showSuccess('Support removed');
+      } else {
+        // Add support
+        const { data } = await axios.post('/help-support', {
+          post_id: postId,
+          user_id: user?.id
+        });
+        if (!isMounted.current) return;
+        setSupportStatus(prev => ({ ...prev, [postId]: true }));
+        showSuccess(`You supported this post!`);
+      }
+
+      // Reload support clicks for this post
+      loadSupportClicks(postId);
+    } catch (error) {
+      console.error('Failed to toggle support:', error);
+      if (!isMounted.current) return;
+      const errorMsg = error.response?.data?.error || 'Failed to update support';
+      showError(errorMsg);
+    } finally {
+      if (!isMounted.current) return;
+      setIsSupporting(prev => ({ ...prev, [postId]: false }));
+    }
+  }, [isSupporting, supportStatus, user, showSuccess, showError, loadSupportClicks]);
 
   const adjustTextareaHeight = useCallback((postId) => {
     const textarea = textareaRefs.current[postId];
@@ -613,38 +953,15 @@ export default function Home({ onLogout, user, searchQuery }) {
         <div className="sticky top-24">
           <h3 className="text-sm font-semibold text-gray-700 mb-3 px-2">Categories</h3>
           <div className="space-y-2">
-            {categories.map((cat) => {
-              const Icon = cat.icon;
-              const isActive = filter === cat.id;
-              return (
-                <button
-                  type="button"
-                  key={cat.id}
-                  onClick={() => setFilter(cat.id)}
-                  aria-pressed={isActive}
-                  className={`w-full text-left px-3 py-3 rounded-xl border transition-all duration-200 flex items-center gap-3 ${
-                    isActive
-                      ? cat.activeClasses
-                      : 'border-transparent text-gray-700 hover:border-gray-200 hover:bg-white/70'
-                  }`}
-                >
-                  <span
-                    className={`flex items-center justify-center w-10 h-10 rounded-2xl transition-colors ${
-                      isActive ? cat.iconActiveClasses : 'bg-gray-100 text-gray-500'
-                    }`}
-                  >
-                    <Icon size={18} />
-                  </span>
-                  <span className="flex-1">
-                    <span className="block text-sm font-semibold tracking-tight">{cat.name}</span>
-                    <span className="block text-xs text-gray-500">{cat.description}</span>
-                  </span>
-                  {isActive && (
-                    <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
-                  )}
-                </button>
-              );
-            })}
+            {categories.map((cat) => (
+              <CategoryButton
+                key={cat.id}
+                cat={cat}
+                isActive={filter === cat.id}
+                onClick={setFilter}
+                variant="sidebar"
+              />
+            ))}
           </div>
         </div>
       </div>
@@ -652,31 +969,7 @@ export default function Home({ onLogout, user, searchQuery }) {
       {/* Main Content */}
       <div className="flex-1 w-full max-w-4xl mx-auto px-4 py-4">
         {/* Image Modal */}
-      {selectedImage && (
-        <div 
-          className="fixed inset-0 bg-black/90 z-50 flex flex-col items-center justify-center p-4"
-          onClick={(e) => e.target === e.currentTarget && setSelectedImage(null)}
-        >
-          <button 
-            onClick={() => setSelectedImage(null)}
-            className="absolute top-4 right-4 text-white hover:text-gray-300 p-2"
-          >
-            <FiX size={24} />
-          </button>
-          <div className="max-w-4xl w-full max-h-[80vh] overflow-hidden">
-            <img 
-              src={selectedImage.imageUrl} 
-              alt="Full size"
-              className="w-full h-auto max-h-[70vh] object-contain"
-            />
-            {selectedImage.description && (
-              <div className="mt-4 p-4 bg-white/10 backdrop-blur-sm rounded-lg text-white">
-                <p>{selectedImage.description}</p>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+        <ImageModal selectedImage={selectedImage} setSelectedImage={setSelectedImage} />
 
         <div className="sticky top-16 z-40 bg-white/70 backdrop-blur-xl rounded-xl shadow-lg p-4 mb-4 border border-white/60 md:hidden">
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
@@ -695,24 +988,15 @@ export default function Home({ onLogout, user, searchQuery }) {
           </div>
           
           <div className="flex overflow-x-auto gap-2 mt-3 pb-1">
-            {categories.map((cat) => {
-              const Icon = cat.icon;
-              const isActive = filter === cat.id;
-              return (
-                <button
-                  type="button"
-                  key={cat.id}
-                  onClick={() => setFilter(cat.id)}
-                  aria-pressed={isActive}
-                  className={`whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-medium transition-all flex items-center gap-1.5 ${
-                    isActive ? cat.chipActiveClasses : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                  }`}
-                >
-                  <Icon size={14} />
-                  {cat.name}
-                </button>
-              );
-            })}
+            {categories.map((cat) => (
+              <CategoryButton
+                key={cat.id}
+                cat={cat}
+                isActive={filter === cat.id}
+                onClick={setFilter}
+                variant="chip"
+              />
+            ))}
           </div>
         </div>
 
@@ -743,6 +1027,8 @@ export default function Home({ onLogout, user, searchQuery }) {
                 <button 
                   onClick={() => fetchPosts(true)}
                   className="mt-2 text-sm font-medium text-red-600 hover:text-red-500 flex items-center"
+                  aria-label="Retry loading posts"
+                  title="Retry loading posts"
                 >
                   <FiRefreshCw className="mr-1 h-4 w-4" />
                   Try again
@@ -771,6 +1057,8 @@ export default function Home({ onLogout, user, searchQuery }) {
             <button 
               onClick={() => { setSearch(''); setFilter('all'); }}
               className="bg-red-600 hover:bg-red-700 text-white px-5 py-2 rounded-full font-medium shadow-md text-sm"
+              aria-label="Reset search and category filters"
+              title="Reset search and category filters"
             >
               Reset Filters
             </button>
@@ -808,23 +1096,23 @@ export default function Home({ onLogout, user, searchQuery }) {
                   animate={{ opacity: 1, y: 0 }}
                   className="bg-white/80 backdrop-blur-xl rounded-xl shadow-[0_20px_45px_rgba(15,23,42,0.08)] hover:shadow-[0_25px_60px_rgba(15,23,42,0.12)] border border-white/70 overflow-hidden transition-shadow duration-300"
                 >
-                  {/* Post Header */}
-                  <div className="p-3 flex items-center justify-between">
-                    <div className="flex items-center">
-                      <div className="w-9 h-9 rounded-full bg-gradient-to-r from-red-500 to-pink-500 flex items-center justify-center text-white font-bold">
-                        {(post.author_name || 'U')[0].toUpperCase()}
-                      </div>
-                      <div className="ml-3">
-                        <div className="font-semibold text-sm">{post.author_name || 'Anonymous'}</div>
-                        <div className="text-xs text-gray-500 flex items-center">
-                          {formatPostDate(post.created_at)}
-                        </div>
-                      </div>
-                    </div>
-                    <button className="text-gray-500 hover:bg-gray-100 p-1 rounded-full">
-                      <FiMoreHorizontal size={20} />
-                    </button>
-                  </div>
+                  {post.is_repost && post.reposted_by_name && (
+                    <RepostBanner
+                      repostedBy={post.reposters || post.reposted_by_name}
+                      repostedById={post.reposters || post.reposted_by_id}
+                      onRepostingUserClick={(userId) => {
+                        // Navigate to the reposting user's profile
+                        window.location.href = `/profile/${userId}`;
+                      }}
+                    />
+                  )}
+                  <PostHeader 
+                    post={post} 
+                    formatPostDate={formatPostDate}
+                    variant="default"
+                    currentUserId={user?.id}
+                    onAuthorClick={handleProfileClick}
+                  />
 
                   {/* Post Description */}
                   {(post.title || post.description) && (
@@ -842,48 +1130,89 @@ export default function Home({ onLogout, user, searchQuery }) {
                     </div>
                   )}
 
-                  {/* Post Image */}
-                  {post.images?.[0] && (
-                    <div
-                      className="relative w-full bg-gray-100 cursor-pointer"
-                      style={{ height: '400px' }}
-                      onClick={() => setSelectedImage({
-                        imageUrl: post.images[0],
-                        description: post.description || post.title || 'No description'
-                      })}
-                    >
-                      <img
-                        src={post.images[0]}
-                        alt="Post"
-                        className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
-                        onError={(e) => (e.target.src = 'https://via.placeholder.com/500x300?text=Image+Not+Available')}
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/30 to-transparent opacity-0 hover:opacity-100 transition-opacity flex items-end p-4">
-                        <div className="bg-white/80 backdrop-blur-sm rounded-lg p-3 w-full">
-                          <h3 className="font-bold text-gray-900 text-sm">{post.title || 'Untitled'}</h3>
-                          <div className="flex items-center mt-1">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                                post.category === 'announcement'
-                                  ? 'bg-blue-100 text-blue-700'
-                                  : post.category === 'lost_found'
-                                  ? 'bg-amber-100 text-amber-700'
-                                  : post.category === 'exchange'
-                                  ? 'bg-green-100 text-green-700'
-                                  : 'bg-gray-100 text-gray-700'
-                              }`}
-                            >
-                              {categories.find((c) => c.id === post.category)?.name || 'Post'}
-                            </span>
-                            {post.location && (
-                              <div className="flex items-center text-xs text-gray-600 ml-2">
-                                <FiMapPin size={12} className="mr-0.5 text-red-500" />
-                                {post.location}
+                  {/* Post Images */}
+                  {post.images && post.images.length > 0 && (
+                    <div className="relative w-full bg-gray-100">
+                      {post.images.length === 1 ? (
+                        // Single image - full width
+                        <div
+                          className="cursor-pointer"
+                          style={{ height: '400px' }}
+                          onClick={() => setSelectedImage({
+                            imageUrl: post.images[0],
+                            description: post.description || post.title || 'No description'
+                          })}
+                        >
+                          <img
+                            src={post.images[0]}
+                            alt="Post"
+                            loading="lazy"
+                            className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
+                            onError={(e) => (e.target.src = 'https://via.placeholder.com/500x300?text=Image+Not+Available')}
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/30 to-transparent opacity-0 hover:opacity-100 transition-opacity flex items-end p-4">
+                            <div className="bg-white/80 backdrop-blur-sm rounded-lg p-3 w-full">
+                              <h3 className="font-bold text-gray-900 text-sm">{post.title || 'Untitled'}</h3>
+                              <div className="flex items-center mt-1">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                                    post.category === 'announcement'
+                                      ? 'bg-blue-100 text-blue-700'
+                                      : post.category === 'lost_found'
+                                      ? 'bg-amber-100 text-amber-700'
+                                      : post.category === 'exchange'
+                                      ? 'bg-green-100 text-green-700'
+                                      : 'bg-gray-100 text-gray-700'
+                                  }`}
+                                >
+                                  {post.category?.replace('_', ' ') || 'general'}
+                                </span>
+                                <span className="ml-auto text-xs text-gray-600">
+                                  {formatPostDate(post.created_at)}
+                                </span>
                               </div>
-                            )}
+                            </div>
                           </div>
                         </div>
-                      </div>
+                      ) : (
+                        // Multiple images - grid layout
+                        <div className="grid gap-1" style={{
+                          gridTemplateColumns: post.images.length === 2 ? '1fr 1fr' : 
+                                             post.images.length === 3 ? '2fr 1fr 1fr' : 
+                                             post.images.length === 4 ? '1fr 1fr 1fr 1fr' : 
+                                             'repeat(auto-fit, minmax(150px, 1fr))',
+                          aspectRatio: post.images.length === 2 ? '16/9' : '4/3'
+                        }}>
+                          {post.images.map((image, index) => (
+                            <div
+                              key={index}
+                              className={`relative overflow-hidden cursor-pointer ${
+                                post.images.length === 3 && index === 0 ? 'row-span-2' : ''
+                              }`}
+                              onClick={() => setSelectedImage({
+                                imageUrl: image,
+                                description: post.description || post.title || 'No description'
+                              })}
+                            >
+                              <img
+                                src={image}
+                                alt={`Post image ${index + 1}`}
+                                loading="lazy"
+                                className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
+                                onError={(e) => (e.target.src = 'https://via.placeholder.com/300x300?text=Image+Not+Available')}
+                              />
+                              {index === 0 && post.images.length > 3 && (
+                                <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                                  <div className="text-white text-center">
+                                    <div className="text-3xl font-bold">+{post.images.length - 1}</div>
+                                    <div className="text-sm">more images</div>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -934,6 +1263,8 @@ export default function Home({ onLogout, user, searchQuery }) {
                           className={`relative text-gray-700 hover:text-blue-500 ${isExpanded ? 'text-blue-500' : ''}`}
                           animate={isExpanded ? { scale: [1, 1.05, 1] } : { scale: 1 }}
                           transition={isExpanded ? { repeat: Infinity, duration: 1.5, ease: 'easeInOut' } : { duration: 0.2 }}
+                          aria-label={`View comments. ${currentCommentCount} comments`}
+                          title={`View comments. ${currentCommentCount} comments`}
                         >
                           <FiMessageCircle size={22} />
                           <AnimatePresence>
@@ -951,14 +1282,219 @@ export default function Home({ onLogout, user, searchQuery }) {
                             )}
                           </AnimatePresence>
                         </motion.button>
-                        <button className="text-gray-700 hover:text-gray-500 transition-colors">
-                          <FiShare2 size={20} />
-                        </button>
+                        <motion.button
+                          type="button"
+                          onClick={() => handleToggleRepost(post.id)}
+                          disabled={isReposting[post.id]}
+                          className={`flex items-center space-x-2 rounded-full px-3 py-1 text-sm font-medium transition-all disabled:opacity-60 disabled:cursor-not-allowed ${repostStatus[post.id] ? 'text-green-500' : 'text-gray-700 hover:text-green-500'}`}
+                          whileTap={{ scale: 0.95 }}
+                          aria-label={repostStatus[post.id] ? 'Remove repost' : 'Repost post'}
+                          title={repostStatus[post.id] ? 'Remove repost' : 'Repost post'}
+                        >
+                          <motion.span
+                            animate={repostStatus[post.id] ? { scale: [1, 1.2, 1], rotate: [0, 180, 360] } : { scale: 1, rotate: 0 }}
+                            transition={{ duration: 0.4 }}
+                            className={`p-1 rounded-full transition-shadow ${repostStatus[post.id] ? 'bg-green-100 text-green-500 shadow-[0_0_25px_rgba(34,197,94,0.45)]' : 'bg-white/70 text-gray-500 hover:shadow-[0_0_20px_rgba(34,197,94,0.35)]'}`}
+                          >
+                            <FiRepeat size={16} />
+                          </motion.span>
+                        </motion.button>
+
+                        {/* Lost & Found Claim Buttons */}
+                        {post.category === 'lost_found' && (
+                          <>
+                            {post.lost_found_type === 'lost' && (
+                              <>
+                                {/* Check if anyone has already claimed this item */}
+                                {lostFoundClaims[post.id]?.claims?.found?.length > 0 ? (
+                                  <div className="flex items-center space-x-2 px-3 py-1">
+                                    <span className="text-xs text-gray-500">Already found by:</span>
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
+                                      {lostFoundClaims[post.id].claims.found[0].user_name}
+                                    </span>
+                                  </div>
+                                ) : claimStatus[post.id]?.found?.claimed ? (
+                                  <motion.button
+                                    type="button"
+                                    onClick={() => handleToggleClaim(post.id, 'found')}
+                                    disabled={isClaiming[post.id]}
+                                    className={`flex items-center space-x-2 rounded-full px-3 py-1 text-sm font-medium transition-all disabled:opacity-60 disabled:cursor-not-allowed text-blue-500`}
+                                    whileTap={{ scale: 0.95 }}
+                                    aria-label="Remove found claim"
+                                    title="Remove found claim"
+                                  >
+                                    <motion.span
+                                      animate={{ scale: [1, 1.2, 1] }}
+                                      transition={{ duration: 0.3 }}
+                                      className="p-1 rounded-full transition-shadow bg-blue-100 text-blue-500 shadow-[0_0_25px_rgba(59,130,246,0.45)]"
+                                    >
+                                      <FiCheckCircle size={16} />
+                                    </motion.span>
+                                    <span className="text-xs">Found</span>
+                                  </motion.button>
+                                ) : (
+                                  <motion.button
+                                    type="button"
+                                    onClick={() => handleToggleClaim(post.id, 'found')}
+                                    disabled={isClaiming[post.id]}
+                                    className={`flex items-center space-x-2 rounded-full px-3 py-1 text-sm font-medium transition-all disabled:opacity-60 disabled:cursor-not-allowed text-gray-700 hover:text-blue-500`}
+                                    whileTap={{ scale: 0.95 }}
+                                    aria-label="Mark as found"
+                                    title="Mark this item as found"
+                                  >
+                                    <motion.span
+                                      animate={{ scale: 1 }}
+                                      transition={{ duration: 0.3 }}
+                                      className="p-1 rounded-full transition-shadow bg-white/70 text-gray-500 hover:shadow-[0_0_20px_rgba(59,130,246,0.35)]"
+                                    >
+                                      <FiCheckCircle size={16} />
+                                    </motion.span>
+                                    <span className="text-xs">Found</span>
+                                  </motion.button>
+                                )}
+                              </>
+                            )}
+
+                            {post.lost_found_type === 'found' && (
+                              <>
+                                {/* Check if anyone has already claimed this item */}
+                                {lostFoundClaims[post.id]?.claims?.lost?.length > 0 ? (
+                                  <div className="flex items-center space-x-2 px-3 py-1">
+                                    <span className="text-xs text-gray-500">Already claimed by:</span>
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-orange-100 text-orange-800">
+                                      {lostFoundClaims[post.id].claims.lost[0].user_name}
+                                    </span>
+                                  </div>
+                                ) : claimStatus[post.id]?.lost?.claimed ? (
+                                  <motion.button
+                                    type="button"
+                                    onClick={() => handleToggleClaim(post.id, 'lost')}
+                                    disabled={isClaiming[post.id]}
+                                    className={`flex items-center space-x-2 rounded-full px-3 py-1 text-sm font-medium transition-all disabled:opacity-60 disabled:cursor-not-allowed text-orange-500`}
+                                    whileTap={{ scale: 0.95 }}
+                                    aria-label="Remove lost claim"
+                                    title="Remove lost claim"
+                                  >
+                                    <motion.span
+                                      animate={{ scale: [1, 1.2, 1] }}
+                                      transition={{ duration: 0.3 }}
+                                      className="p-1 rounded-full transition-shadow bg-orange-100 text-orange-500 shadow-[0_0_25px_rgba(251,146,60,0.45)]"
+                                    >
+                                      <FiAlertCircle size={16} />
+                                    </motion.span>
+                                    <span className="text-xs">Lost</span>
+                                  </motion.button>
+                                ) : (
+                                  <motion.button
+                                    type="button"
+                                    onClick={() => handleToggleClaim(post.id, 'lost')}
+                                    disabled={isClaiming[post.id]}
+                                    className={`flex items-center space-x-2 rounded-full px-3 py-1 text-sm font-medium transition-all disabled:opacity-60 disabled:cursor-not-allowed text-gray-700 hover:text-orange-500`}
+                                    whileTap={{ scale: 0.95 }}
+                                    aria-label="Mark as lost"
+                                    title="Mark this item as lost"
+                                  >
+                                    <motion.span
+                                      animate={{ scale: 1 }}
+                                      transition={{ duration: 0.3 }}
+                                      className="p-1 rounded-full transition-shadow bg-white/70 text-gray-500 hover:shadow-[0_0_20px_rgba(251,146,60,0.35)]"
+                                    >
+                                      <FiAlertCircle size={16} />
+                                    </motion.span>
+                                    <span className="text-xs">Lost</span>
+                                  </motion.button>
+                                )}
+                              </>
+                            )}
+                          </>
+                        )}
+
+                        {/* Help & Support Button */}
+                        {post.category === 'help' && (
+                          <>
+                            {/* Check if current user has supported this post first */}
+                            {supportStatus[post.id] ? (
+                              <motion.button
+                                type="button"
+                                onClick={() => handleToggleSupport(post.id)}
+                                disabled={isSupporting[post.id]}
+                                className={`flex items-center space-x-2 rounded-full px-3 py-1 text-sm font-medium transition-all disabled:opacity-60 disabled:cursor-not-allowed text-rose-500`}
+                                whileTap={{ scale: 0.95 }}
+                                aria-label="Remove support"
+                                title="Remove support"
+                              >
+                                <motion.span
+                                  animate={{ scale: [1, 1.2, 1] }}
+                                  transition={{ duration: 0.3 }}
+                                  className="p-1 rounded-full transition-shadow bg-rose-100 text-rose-500 shadow-[0_0_25px_rgba(244,114,182,0.45)]"
+                                >
+                                  <FiLifeBuoy size={16} />
+                                </motion.span>
+                                <span className="text-xs">Support</span>
+                              </motion.button>
+                            ) : supportClicks[post.id]?.clicks?.length > 0 ? (
+                              <div className="flex items-center space-x-2 px-3 py-1">
+                                <span className="text-xs text-gray-500">Already supported by:</span>
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-rose-100 text-rose-800">
+                                  {supportClicks[post.id].clicks[0].user_name || 'Unknown User'}
+                                </span>
+                              </div>
+                            ) : (
+                              <motion.button
+                                type="button"
+                                onClick={() => handleToggleSupport(post.id)}
+                                disabled={isSupporting[post.id]}
+                                className={`flex items-center space-x-2 rounded-full px-3 py-1 text-sm font-medium transition-all disabled:opacity-60 disabled:cursor-not-allowed text-gray-700 hover:text-rose-500`}
+                                whileTap={{ scale: 0.95 }}
+                                aria-label="Support this post"
+                                title="Support this help & support post"
+                              >
+                                <motion.span
+                                  animate={{ scale: 1 }}
+                                  transition={{ duration: 0.3 }}
+                                  className="p-1 rounded-full transition-shadow bg-white/70 text-gray-500 hover:shadow-[0_0_20px_rgba(244,114,182,0.35)]"
+                                >
+                                  <FiLifeBuoy size={16} />
+                                </motion.span>
+                                <span className="text-xs">Support</span>
+                              </motion.button>
+                            )}
+                          </>
+                        )}
                       </div>
-                      <button className="text-gray-700 hover:text-gray-500 transition-colors">
-                        <FiBookmark size={20} />
-                      </button>
                     </div>
+
+                    {/* Lost & Found Claims Display */}
+                    {post.category === 'lost_found' && lostFoundClaims[post.id] && (
+                      <div className="px-3 pb-2">
+                        {lostFoundClaims[post.id].claims.found.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 mb-1">
+                            <span className="text-xs text-gray-500">Found by:</span>
+                            {lostFoundClaims[post.id].claims.found.map((claim, index) => (
+                              <span 
+                                key={claim.id}
+                                className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800"
+                              >
+                                {claim.user_name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {lostFoundClaims[post.id].claims.lost.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-xs text-gray-500">Claimed by:</span>
+                            {lostFoundClaims[post.id].claims.lost.map((claim, index) => (
+                              <span 
+                                key={claim.id}
+                                className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-orange-100 text-orange-800"
+                              >
+                                {claim.user_name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <AnimatePresence initial={false}>
                       {isExpanded && (
@@ -1057,84 +1593,209 @@ export default function Home({ onLogout, user, searchQuery }) {
         )}
       </div>
 
-      {/* Right Sidebar Widget */}
+      {/* Right Sidebar Widget - Premium Tabbed Interface */}
       <aside className="hidden xl:block w-80 pr-6 py-6">
         <div className="sticky top-24 space-y-4">
-          <div className="bg-white/80 backdrop-blur-xl rounded-2xl shadow-[0_15px_35px_rgba(15,23,42,0.08)] border border-white/70 p-4">
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <p className="text-xs uppercase tracking-wider text-gray-400 font-semibold">Trending now</p>
-                <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-                  <FiTrendingUp className="text-red-500" />
-                  Highlights
-                </h3>
-              </div>
-              {sidebarLoading.trending && <FiRefreshCw className="animate-spin text-gray-400" />}
-            </div>
-            {sidebarError ? (
-              <p className="text-sm text-red-500">{sidebarError}</p>
-            ) : (
-              <div className="space-y-3">
-                {trendingPosts.length === 0 && !sidebarLoading.trending ? (
-                  <p className="text-sm text-gray-500">No trending posts yet.</p>
-                ) : (
-                  trendingPosts.map((post) => (
-                    <button
-                      key={post.id}
-                      type="button"
-                      className="w-full text-left flex gap-3 p-3 rounded-xl hover:bg-gray-50 transition"
-                      onClick={() => handleOpenTrendingPost(post.id)}
-                    >
-                      <div className="flex-shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-red-500 to-pink-400 text-white flex items-center justify-center font-semibold text-sm">
-                        {getAvatarLetter(post.author_name)}
-                      </div>
-                      <div className="flex-1">
-                        <p className="text-sm font-semibold text-gray-900 line-clamp-2">
-                          {truncateWords(post.title || post.description || 'Untitled', 14)}
-                        </p>
-                        <div className="mt-1 flex items-center gap-3 text-xs text-gray-500">
-                          <span className="flex items-center gap-1"><FiHeart size={12} className="text-red-500" />{post.likes_count ?? 0}</span>
-                          <span className="flex items-center gap-1"><FiMessageCircle size={12} className="text-blue-500" />{post.comments_count ?? 0}</span>
-                        </div>
-                      </div>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
+          {/* Main Card - Premium Design */}
+          <div className="bg-gradient-to-br from-white/98 via-white/95 to-gray-50/90 backdrop-blur-2xl rounded-3xl shadow-[0_25px_50px_rgba(15,23,42,0.15)] border border-white/90 overflow-hidden flex flex-col h-[550px] group hover:shadow-[0_30px_60px_rgba(15,23,42,0.2)] transition-all duration-300">
+            {/* Decorative Top Border */}
+            <div className="h-1 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 opacity-0 group-hover:opacity-100 transition-opacity duration-300"></div>
 
-          <div className="bg-white/80 backdrop-blur-xl rounded-2xl shadow-[0_15px_35px_rgba(15,23,42,0.08)] border border-white/70 p-4">
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <p className="text-xs uppercase tracking-wider text-gray-400 font-semibold">Events</p>
-                <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-                  <FiCalendar className="text-blue-500" />
-                  Upcoming
-                </h3>
-              </div>
-              {sidebarLoading.events && <FiRefreshCw className="animate-spin text-gray-400" />}
+            {/* Tab Navigation - Premium */}
+            <div className="flex gap-2 p-2 bg-gradient-to-r from-gray-50/60 via-white/40 to-gray-50/60 border-b border-gray-200/40 backdrop-blur-sm">
+              <button
+                type="button"
+                onClick={() => setSidebarTab('events')}
+                className={`flex-1 px-4 py-3 rounded-2xl text-sm font-bold transition-all duration-300 flex items-center justify-center gap-2 relative overflow-hidden group/btn ${
+                  sidebarTab === 'events'
+                    ? 'bg-gradient-to-r from-blue-500 via-blue-600 to-blue-700 text-white shadow-xl shadow-blue-500/40 scale-105'
+                    : 'text-gray-700 hover:text-gray-900 hover:bg-white/60 backdrop-blur-sm'
+                }`}
+              >
+                <div className={`absolute inset-0 bg-gradient-to-r from-blue-400 to-blue-600 opacity-0 group-hover/btn:opacity-20 transition-opacity duration-300 ${sidebarTab === 'events' ? 'opacity-20' : ''}`}></div>
+                <FiCalendar size={20} className="relative z-10" />
+                <span className="relative z-10 font-bold">Events</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarTab('highlights')}
+                className={`flex-1 px-4 py-3 rounded-2xl text-sm font-bold transition-all duration-300 flex items-center justify-center gap-2 relative overflow-hidden group/btn ${
+                  sidebarTab === 'highlights'
+                    ? 'bg-gradient-to-r from-red-500 via-pink-600 to-rose-700 text-white shadow-xl shadow-red-500/40 scale-105'
+                    : 'text-gray-700 hover:text-gray-900 hover:bg-white/60 backdrop-blur-sm'
+                }`}
+              >
+                <div className={`absolute inset-0 bg-gradient-to-r from-red-400 to-pink-600 opacity-0 group-hover/btn:opacity-20 transition-opacity duration-300 ${sidebarTab === 'highlights' ? 'opacity-20' : ''}`}></div>
+                <FiTrendingUp size={20} className="relative z-10" />
+                <span className="relative z-10 font-bold">Highlights</span>
+              </button>
             </div>
-            {sidebarError ? (
-              <p className="text-sm text-red-500">{sidebarError}</p>
-            ) : (
-              <div className="space-y-3">
-                {events.length === 0 && !sidebarLoading.events ? (
-                  <p className="text-sm text-gray-500">No events scheduled.</p>
-                ) : (
-                  events.map((event) => (
-                    <div key={event.id} className="p-3 rounded-xl border border-gray-100 hover:border-gray-200 transition">
-                      <div className="flex items-center gap-2 text-sm font-semibold text-gray-900">
-                        <span className="text-lg" role="img" aria-label="event icon">{event.icon || '📌'}</span>
-                        {event.title}
-                      </div>
-                      <p className="text-xs text-gray-500 mt-1">{formatEventDate(event.event_date)}</p>
-                      {event.location && <p className="text-xs text-gray-400">{event.location}</p>}
+
+            {/* Tab Content - Premium Enhanced */}
+            <div className="flex-1 min-h-0 p-5 overflow-hidden flex flex-col">
+              {/* Events Tab */}
+              {sidebarTab === 'events' && (
+                <div className="flex flex-col h-full animate-in fade-in duration-300">
+                  <div className="flex items-center justify-between mb-5">
+                    <div>
+                      <h3 className="text-xl font-black text-gray-900 bg-gradient-to-r from-blue-600 to-blue-700 bg-clip-text text-transparent">Upcoming Events</h3>
+                      <p className="text-xs text-gray-500 mt-2 font-medium">Stay updated with campus events</p>
                     </div>
-                  ))
-                )}
-              </div>
-            )}
+                    {sidebarLoading.events && (
+                      <div className="relative w-6 h-6">
+                        <FiRefreshCw className="animate-spin text-blue-500" size={20} />
+                      </div>
+                    )}
+                  </div>
+                  {sidebarError ? (
+                    <div className="flex items-center justify-center h-full">
+                      <div className="text-center">
+                        <div className="w-12 h-12 rounded-full bg-red-100 flex items-center justify-center mx-auto mb-3">
+                          <FiAlertCircle className="text-red-600" size={24} />
+                        </div>
+                        <p className="text-sm text-red-600 font-semibold">{sidebarError}</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 overflow-y-auto pr-2 flex-1 scrollbar-thin scrollbar-thumb-blue-300 scrollbar-track-transparent">
+                      {events.length === 0 && !sidebarLoading.events ? (
+                        <div className="flex flex-col items-center justify-center h-full text-center">
+                          <div className="w-16 h-16 rounded-full bg-gradient-to-br from-blue-100 to-blue-50 flex items-center justify-center mb-4">
+                            <FiCalendar className="text-blue-400" size={32} />
+                          </div>
+                          <p className="text-sm text-gray-700 font-bold">No events scheduled</p>
+                          <p className="text-xs text-gray-500 mt-2">Check back soon for exciting campus events!</p>
+                        </div>
+                      ) : (
+                        events.map((event, idx) => (
+                          <div 
+                            key={event.id} 
+                            className="p-4 rounded-2xl border-2 border-blue-100 bg-gradient-to-br from-blue-50/60 via-blue-50/30 to-white hover:border-blue-400 hover:shadow-lg hover:shadow-blue-200/60 transition-all duration-300 cursor-pointer hover:scale-105 hover:-translate-y-1 relative overflow-hidden"
+                            style={{ animationDelay: `${idx * 50}ms` }}
+                          >
+                            {/* Animated Background Gradient */}
+                            <div className="absolute inset-0 bg-gradient-to-r from-blue-400/0 via-blue-400/5 to-blue-400/0 opacity-0 hover:opacity-100 transition-opacity duration-300"></div>
+                            
+                            <div className="flex items-start gap-3 relative z-10">
+                              <span className="text-3xl hover:scale-125 hover:rotate-12 transition-all duration-300 block">{event.icon || '📌'}</span>
+                              <div className="flex-1 min-w-0">
+                                <h4 className="text-sm font-bold text-gray-900 line-clamp-2 hover:text-blue-700 transition duration-200">{event.title}</h4>
+                                <div className="flex items-center gap-2 mt-3 text-xs text-gray-600 hover:text-gray-700 transition">
+                                  <div className="w-5 h-5 rounded-full bg-blue-100 flex items-center justify-center">
+                                    <FiClock size={12} className="text-blue-600" />
+                                  </div>
+                                  <span className="font-medium">{formatEventDate(event.event_date)}</span>
+                                </div>
+                                {event.location && (
+                                  <div className="flex items-center gap-2 mt-2 text-xs text-gray-600 hover:text-gray-700 transition">
+                                    <div className="w-5 h-5 rounded-full bg-blue-100 flex items-center justify-center">
+                                      <FiMapPin size={12} className="text-blue-600" />
+                                    </div>
+                                    <span className="line-clamp-1 font-medium">{event.location}</span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Highlights Tab */}
+              {sidebarTab === 'highlights' && (
+                <div className="flex flex-col h-full animate-in fade-in duration-300">
+                  <div className="flex items-center justify-between mb-5">
+                    <div>
+                      <h3 className="text-xl font-black text-gray-900 bg-gradient-to-r from-red-600 to-pink-700 bg-clip-text text-transparent">Trending Highlights</h3>
+                      <p className="text-xs text-gray-500 mt-2 font-medium">Most liked and discussed posts</p>
+                    </div>
+                    {sidebarLoading.trending && (
+                      <div className="relative w-6 h-6">
+                        <FiRefreshCw className="animate-spin text-red-500" size={20} />
+                      </div>
+                    )}
+                  </div>
+                  {sidebarError ? (
+                    <div className="flex items-center justify-center h-full">
+                      <div className="text-center">
+                        <div className="w-12 h-12 rounded-full bg-red-100 flex items-center justify-center mx-auto mb-3">
+                          <FiAlertCircle className="text-red-600" size={24} />
+                        </div>
+                        <p className="text-sm text-red-600 font-semibold">{sidebarError}</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 overflow-y-auto pr-2 flex-1 scrollbar-thin scrollbar-thumb-red-300 scrollbar-track-transparent">
+                      {trendingPosts.length === 0 && !sidebarLoading.trending ? (
+                        <div className="flex flex-col items-center justify-center h-full text-center">
+                          <div className="w-16 h-16 rounded-full bg-gradient-to-br from-red-100 to-pink-50 flex items-center justify-center mb-4">
+                            <FiTrendingUp className="text-red-400" size={32} />
+                          </div>
+                          <p className="text-sm text-gray-700 font-bold">No trending posts yet</p>
+                          <p className="text-xs text-gray-500 mt-2">Be the first to create something amazing!</p>
+                        </div>
+                      ) : (
+                        trendingPosts.map((post, idx) => (
+                          <button
+                            key={post.id}
+                            type="button"
+                            className="w-full text-left p-4 rounded-2xl border-2 border-red-100 bg-gradient-to-br from-red-50/60 via-pink-50/30 to-white hover:border-red-400 hover:shadow-lg hover:shadow-red-200/60 transition-all duration-300 hover:scale-105 hover:-translate-y-1 relative overflow-hidden text-left"
+                            onClick={() => handleOpenTrendingPost(post.id)}
+                            aria-label={`View trending post by ${post.author_name || 'Anonymous'}`}
+                            title={`View trending post by ${post.author_name || 'Anonymous'}`}
+                            style={{ animationDelay: `${idx * 50}ms` }}
+                          >
+                            {/* Animated Background Gradient */}
+                            <div className="absolute inset-0 bg-gradient-to-r from-red-400/0 via-red-400/5 to-red-400/0 opacity-0 hover:opacity-100 transition-opacity duration-300"></div>
+
+                            <div className="flex gap-3 relative z-10">
+                              <div 
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleProfileClick(post.author_id);
+                                }}
+                                className="cursor-pointer"
+                                title={`View ${post.author_name || 'User'}'s profile`}
+                                aria-label={`View ${post.author_name || 'User'}'s profile`}
+                              >
+                                <Avatar 
+                                  user={{
+                                    name: post.author_name,
+                                    displayName: post.author_name,
+                                    avatar: post.author_avatar
+                                  }}
+                                  size="md"
+                                  className="w-14 h-14 shadow-lg shadow-red-500/40 hover:scale-125 hover:shadow-xl hover:shadow-red-500/50 transition-all duration-300"
+                                />
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-sm font-bold text-gray-900 line-clamp-2 hover:text-red-700 transition duration-200">
+                                  {truncateWords(post.title || post.description || 'Untitled', 16)}
+                                </p>
+                                <p className="text-xs text-gray-600 mt-1 line-clamp-1 font-medium hover:text-gray-700 transition">{post.author_name || 'Anonymous'}</p>
+                                <div className="mt-3 flex items-center gap-2 text-xs">
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gradient-to-r from-red-100 to-red-50 text-red-700 font-bold border border-red-200/50 hover:border-red-300 hover:shadow-sm transition-all">
+                                    <FiHeart size={13} className="fill-current" />
+                                    <span>{post.likes_count ?? 0}</span>
+                                  </span>
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gradient-to-r from-blue-100 to-blue-50 text-blue-700 font-bold border border-blue-200/50 hover:border-blue-300 hover:shadow-sm transition-all">
+                                    <FiMessageCircle size={13} />
+                                    <span>{post.comments_count ?? 0}</span>
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </aside>

@@ -38,7 +38,7 @@ function toggleLike($postId) {
         // ✅ Like
         $pdo->prepare("
             INSERT INTO likes (post_id, user_id, created_at)
-            VALUES (:post_id, :user_id, UNIX_TIMESTAMP())
+            VALUES (:post_id, :user_id, CURRENT_TIMESTAMP)
         ")->execute([
             ':post_id' => $postId,
             ':user_id' => $user['id']
@@ -53,14 +53,19 @@ function toggleLike($postId) {
         $post = $postStmt->fetch(PDO::FETCH_ASSOC);
         
         if ($post && $post['author_id'] != $user['id']) {
-            $pdo->prepare("
-                INSERT INTO notifications (user_id, type, content, link, created_at)
-                VALUES (:uid, 'like', :content, :link, UNIX_TIMESTAMP())
-            ")->execute([
-                ':uid' => $post['author_id'],
-                ':content' => $user['display_name'] . ' liked your post',
-                ':link' => '/post/' . $postId
-            ]);
+            try {
+                $pdo->prepare("
+                    INSERT INTO notifications (user_id, type, content, link, created_at)
+                    VALUES (:uid, 'like', :content, :link, CURRENT_TIMESTAMP)
+                ")->execute([
+                    ':uid' => $post['author_id'],
+                    ':content' => $user['display_name'] . ' liked your post',
+                    ':link' => '/post/' . $postId
+                ]);
+            } catch (PDOException $e) {
+                // Log notification error but don't fail the like operation
+                error_log('Notification creation failed: ' . $e->getMessage());
+            }
         }
         
         echo json_encode(['success' => true, 'liked' => true]);
@@ -163,28 +168,48 @@ function toggleLikeRealtime() {
         $existing = $likeStmt->fetch(PDO::FETCH_ASSOC);
 
         if ($existing) {
-            $pdo->prepare("DELETE FROM likes WHERE id = :id")
-                ->execute([':id' => $existing['id']]);
+            $deleteStmt = $pdo->prepare("DELETE FROM likes WHERE id = :id");
+            $deleteStmt->execute([':id' => $existing['id']]);
         } else {
             $insert = $pdo->prepare("
                 INSERT INTO likes (post_id, user_id, created_at)
-                VALUES (:post_id, :user_id, UNIX_TIMESTAMP())
+                VALUES (:post_id, :user_id, CURRENT_TIMESTAMP)
             ");
-            $insert->execute([
-                ':post_id' => $postId,
-                ':user_id' => $user['id']
-            ]);
+            try {
+                $insert->execute([
+                    ':post_id' => $postId,
+                    ':user_id' => $user['id']
+                ]);
+            } catch (PDOException $e) {
+                // Handle foreign key constraint violations
+                if (strpos($e->getMessage(), 'foreign key constraint fails') !== false) {
+                    $pdo->rollBack();
+                    if (strpos($e->getMessage(), 'fk_like_user') !== false) {
+                        json_response(['error' => 'User account not found'], 404);
+                    } elseif (strpos($e->getMessage(), 'fk_like_post') !== false) {
+                        json_response(['error' => 'Post not found'], 404);
+                    } else {
+                        json_response(['error' => 'Invalid post or user'], 400);
+                    }
+                }
+                throw $e; // Re-throw other errors
+            }
 
             if ($post['author_id'] != $user['id']) {
-                $notify = $pdo->prepare("
-                    INSERT INTO notifications (user_id, type, content, link, created_at)
-                    VALUES (:uid, 'like', :content, :link, UNIX_TIMESTAMP())
-                ");
-                $notify->execute([
-                    ':uid' => $post['author_id'],
-                    ':content' => $user['display_name'] . ' liked your post',
-                    ':link' => '/post/' . $postId
-                ]);
+                try {
+                    $notify = $pdo->prepare("
+                        INSERT INTO notifications (user_id, type, content, link, created_at)
+                        VALUES (:uid, 'like', :content, :link, CURRENT_TIMESTAMP)
+                    ");
+                    $notify->execute([
+                        ':uid' => $post['author_id'],
+                        ':content' => $user['display_name'] . ' liked your post',
+                        ':link' => '/post/' . $postId
+                    ]);
+                } catch (PDOException $e) {
+                    // Log notification error but don't fail the like operation
+                    error_log('Notification creation failed: ' . $e->getMessage());
+                }
             }
         }
 

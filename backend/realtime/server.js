@@ -15,6 +15,36 @@ const io = new Server(server, {
 // In-memory map userId -> Set of socket ids
 const userSockets = new Map();
 
+// Admin notification endpoint
+app.post('/admin-notify', (req, res) => {
+  try {
+    const { action, userId, adminId, data } = req.body;
+    
+    // Broadcast to all connected admin users
+    io.emit('admin:action', {
+      action,
+      userId,
+      adminId,
+      data,
+      timestamp: new Date().toISOString()
+    });
+    
+    // If user is affected, notify them too
+    if (userId && userSockets.has(String(userId))) {
+      io.to(`user:${userId}`).emit('user:updated', {
+        action,
+        data,
+        timestamp: new Date().toISOString()
+      });
+    }
+    
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Admin notification error:', error);
+    res.status(500).json({ error: 'Failed to send notification' });
+  }
+});
+
 function addSocketForUser(userId, socketId) {
   const set = userSockets.get(userId) || new Set();
   set.add(socketId);
@@ -76,6 +106,31 @@ app.post('/notify', (req, res) => {
     return res.json({ ok: true });
   } catch (e) {
     console.error('Notify error', e);
+    return res.status(500).json({ error: 'server error' });
+  }
+});
+
+// POST /repost-notify - receive repost notifications from PHP and broadcast
+app.post('/repost-notify', (req, res) => {
+  const payload = req.body || {};
+  // expected payload: { repost: { original_post_id, reposted_by_user_id, reposted_by_name, action, created_at } }
+  const repost = payload.repost || payload;
+  if (!repost) return res.status(400).json({ error: 'Missing repost payload' });
+
+  try {
+    // Broadcast repost event to all connected clients
+    io.emit('repost', {
+      original_post_id: repost.original_post_id,
+      reposted_by_user_id: repost.reposted_by_user_id,
+      reposted_by_name: repost.reposted_by_name,
+      action: repost.action, // 'created' or 'deleted'
+      created_at: repost.created_at,
+      timestamp: new Date().toISOString()
+    });
+    console.log(`Broadcasted repost ${repost.action} for post ${repost.original_post_id} by user ${repost.reposted_by_name}`);
+    return res.json({ ok: true });
+  } catch (e) {
+    console.error('Repost notify error', e);
     return res.status(500).json({ error: 'server error' });
   }
 });

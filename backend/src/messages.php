@@ -44,11 +44,17 @@ function getConversations() {
         SELECT 
             m.*,
             u_from.display_name AS from_name,
+            u_from.avatar AS from_avatar,
             u_to.display_name AS to_name,
+            u_to.avatar AS to_avatar,
             CASE 
                 WHEN m.from_user = :me1 THEN m.to_user
                 ELSE m.from_user
             END AS other_user_id,
+            CASE
+                WHEN m.from_user = :me4 THEN u_to.avatar
+                ELSE u_from.avatar
+            END AS other_user_avatar,
             m.created_at AS last_message_time
         FROM messages m
         LEFT JOIN users u_from ON m.from_user = u_from.id
@@ -64,7 +70,8 @@ function getConversations() {
     $stmt->execute([
         ':me1' => $user['id'],
         ':me2' => $user['id'],
-        ':me3' => $user['id']
+        ':me3' => $user['id'],
+        ':me4' => $user['id']
     ]);
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -124,6 +131,26 @@ function sendMessage($data) {
     if (!$to_user || $content === '') {
         http_response_code(400);
         echo json_encode(['error' => 'Missing to_user or content']);
+        return;
+    }
+
+    // Check if recipient is suspended
+    $recipientCheck = $pdo->prepare("SELECT account_status, suspension_reason FROM users WHERE id = :id LIMIT 1");
+    $recipientCheck->execute([':id' => $to_user]);
+    $recipient = $recipientCheck->fetch(PDO::FETCH_ASSOC);
+    
+    if (!$recipient) {
+        http_response_code(404);
+        echo json_encode(['error' => 'Recipient not found']);
+        return;
+    }
+    
+    if (($recipient['account_status'] ?? 'active') === 'suspended') {
+        http_response_code(403);
+        echo json_encode([
+            'error' => 'Cannot send message to suspended user',
+            'reason' => $recipient['suspension_reason'] ?? 'This user account has been suspended'
+        ]);
         return;
     }
 

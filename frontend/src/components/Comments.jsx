@@ -116,7 +116,7 @@ const Comments = ({ postId }) => {
         <form onSubmit={submitComment} className="mb-6">
           <div className="flex items-start space-x-3">
             <img
-              src={user.avatar || '/default-avatar.png'}
+              src={user.avatar || '/default_avatar.png'}
               alt={user.displayName}
               className="w-8 h-8 rounded-full"
             />
@@ -161,7 +161,7 @@ const Comments = ({ postId }) => {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center space-x-2">
                     <span className="font-medium text-sm">{comment.display_name}</span>
-                    {comment.role === 'admin' && (
+                    {(comment.role === 'admin' || comment.role === 'superadmin' || comment.role === 'moderator') && (
                       <span className="px-2 py-0.5 bg-yellow-400 text-yellow-900 rounded text-xs font-semibold">
                         ADMIN
                       </span>
@@ -179,7 +179,7 @@ const Comments = ({ postId }) => {
                       {formatTimeAgo(comment.created_at)}
                     </div>
                   </div>
-                  {(user?.id === comment.user_id || user?.role === 'admin') && (
+                  {(user?.id === comment.user_id || user?.role === 'admin' || user?.role === 'superadmin' || user?.role === 'moderator') && (
                     <button
                       onClick={() => deleteComment(comment.id)}
                       className="text-red-500 hover:text-red-700 p-1"

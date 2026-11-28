@@ -66,28 +66,37 @@ function getDashboardStats() {
 }
 
 /**
- * Get all users with management options
+ * Get all users with management options and proper filtering
  */
 function getAllUsers($page = 1, $limit = 50) {
     global $pdo;
-    requireAdmin();
+    $admin = requireAdmin();
 
     $offset = ($page - 1) * $limit;
     $limit = (int)$limit;
     $offset = (int)$offset;
+    $adminId = (int)$admin['id'];
 
-    $stmt = $pdo->query("
+    $stmt = $pdo->prepare("
         SELECT 
-            u.id, u.email, u.display_name, u.avatar, u.role, u.reputation, 
+            u.id, u.email, u.display_name, u.username, u.avatar, u.role, u.reputation, 
             u.is_online, u.last_seen, u.email_verified, u.created_at,
+            u.account_status, u.suspended_at, u.suspension_reason,
             (SELECT COUNT(*) FROM posts WHERE author_id = u.id) AS posts_count,
             (SELECT COUNT(*) FROM comments WHERE user_id = u.id) AS comments_count,
             (SELECT COUNT(*) FROM reports WHERE reporter_id = u.id) AS reports_made,
             (SELECT COUNT(*) FROM reports r JOIN posts p ON r.post_id = p.id WHERE p.author_id = u.id) AS reports_received
         FROM users u
-        ORDER BY u.created_at DESC
-        LIMIT $limit OFFSET $offset
+        WHERE u.id != :admin_id
+        ORDER BY 
+            CASE WHEN u.role = 'superadmin' THEN 1 ELSE 2 END,
+            u.created_at DESC
+        LIMIT :limit OFFSET :offset
     ");
+    $stmt->bindValue(':admin_id', $adminId, PDO::PARAM_INT);
+    $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+    $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+    $stmt->execute();
     $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     header('Content-Type: application/json');
@@ -95,63 +104,364 @@ function getAllUsers($page = 1, $limit = 50) {
 }
 
 /**
- * Update user role
+ * Update user role with security checks
  */
 function updateUserRole($userId, $data) {
     global $pdo;
-    requireAdmin();
+    $admin = requireAdmin();
 
-    $role = $data['role'] ?? '';
-    $validRoles = ['user', 'admin', 'moderator'];
+    $userId = (int)$userId;
+    $newRole = $data['role'] ?? '';
+    $validRoles = ['user', 'moderator', 'superadmin'];
 
-    if (!in_array($role, $validRoles)) {
+    if (!in_array($newRole, $validRoles)) {
         http_response_code(400);
         echo json_encode(['error' => 'Invalid role']);
         return;
     }
 
-    $pdo->prepare("UPDATE users SET role = :role WHERE id = :id")
-        ->execute([':role' => $role, ':id' => $userId]);
+    // Check if admin can change roles
+    if (!canChangeRoles($admin)) {
+        http_response_code(403);
+        echo json_encode(['error' => 'Only super admins can change roles']);
+        return;
+    }
 
-    echo json_encode(['success' => true]);
+    try {
+        // Get target user
+        $stmt = $pdo->prepare("SELECT id, role, display_name FROM users WHERE id = :id");
+        $stmt->execute([':id' => $userId]);
+        $targetUser = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$targetUser) {
+            http_response_code(404);
+            echo json_encode(['error' => 'User not found']);
+            return;
+        }
+
+        // Check if admin can manage this user
+        if (!canManageUser($admin, $targetUser)) {
+            http_response_code(403);
+            echo json_encode(['error' => 'Cannot manage this user']);
+            return;
+        }
+
+        $oldRole = $targetUser['role'];
+        
+        if ($oldRole === $newRole) {
+            http_response_code(400);
+            echo json_encode(['error' => 'User already has this role']);
+            return;
+        }
+
+        $pdo->beginTransaction();
+
+        // Update user role
+        $pdo->prepare("UPDATE users SET role = :role WHERE id = :id")
+            ->execute([':role' => $newRole, ':id' => $userId]);
+
+        // Log the action
+        $pdo->prepare("
+            INSERT INTO admin_user_actions (admin_id, user_id, action, old_role, new_role, reason, created_at)
+            VALUES (:admin_id, :user_id, 'role_change', :old_role, :new_role, :reason, NOW())
+        ")->execute([
+            ':admin_id' => $admin['id'],
+            ':user_id' => $userId,
+            ':old_role' => $oldRole,
+            ':new_role' => $newRole,
+            ':reason' => "Role changed from {$oldRole} to {$newRole}"
+        ]);
+
+        // Notify user
+        $pdo->prepare("
+            INSERT INTO notifications (user_id, type, content, created_at)
+            VALUES (:uid, 'role_change', :content, CURRENT_TIMESTAMP)
+        ")->execute([
+            ':uid' => $userId, 
+            ':content' => "Your role has been changed from {$oldRole} to {$newRole}"
+        ]);
+
+        $pdo->commit();
+
+        // Send real-time notification
+        sendAdminNotification('role_change', $userId, $admin['id'], [
+            'old_role' => $oldRole,
+            'new_role' => $newRole,
+            'user_name' => $targetUser['display_name']
+        ]);
+
+        header('Content-Type: application/json');
+        echo json_encode([
+            'success' => true, 
+            'message' => 'Role updated successfully',
+            'old_role' => $oldRole,
+            'new_role' => $newRole
+        ]);
+    } catch (PDOException $e) {
+        $pdo->rollBack();
+        error_log("Role update error: " . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['error' => 'Failed to update role']);
+    }
 }
 
 /**
- * Suspend/unsuspend user
+ * Suspend user with enhanced security checks
  */
-function suspendUser($userId, $data) {
+function suspendUserAccount($userId, $data) {
+    global $pdo;
+    $admin = requireAdmin();
+
+    $userId = (int)$userId;
+    $reason = trim($data['reason'] ?? 'No reason provided');
+
+    if (empty($reason)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'Suspension reason is required']);
+        return;
+    }
+
+    if (strlen($reason) > 255) {
+        http_response_code(400);
+        echo json_encode(['error' => 'Reason must be 255 characters or less']);
+        return;
+    }
+
+    try {
+        // Get target user
+        $stmt = $pdo->prepare("SELECT id, account_status, role, display_name FROM users WHERE id = :id");
+        $stmt->execute([':id' => $userId]);
+        $user = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$user) {
+            http_response_code(404);
+            echo json_encode(['error' => 'User not found']);
+            return;
+        }
+
+        // Check if admin can manage this user
+        if (!canManageUser($admin, $user)) {
+            http_response_code(403);
+            echo json_encode(['error' => 'Cannot manage this user']);
+            return;
+        }
+
+        if ($user['account_status'] === 'suspended') {
+            http_response_code(400);
+            echo json_encode(['error' => 'User is already suspended']);
+            return;
+        }
+
+        $pdo->beginTransaction();
+
+        $pdo->prepare("
+            UPDATE users 
+            SET account_status = 'suspended', suspended_at = NOW(), suspension_reason = :reason, is_online = 0
+            WHERE id = :id
+        ")->execute([':id' => $userId, ':reason' => $reason]);
+
+        $pdo->prepare("UPDATE posts SET status = 'hidden' WHERE author_id = :id")
+            ->execute([':id' => $userId]);
+
+        $pdo->prepare("
+            INSERT INTO admin_user_actions (admin_id, user_id, action, reason, created_at)
+            VALUES (:admin_id, :user_id, 'suspend', :reason, NOW())
+        ")->execute([
+            ':admin_id' => $admin['id'],
+            ':user_id' => $userId,
+            ':reason' => $reason
+        ]);
+
+        $pdo->prepare("
+            INSERT INTO notifications (user_id, type, content, created_at)
+            VALUES (:uid, 'suspension', :content, CURRENT_TIMESTAMP)
+        ")->execute([':uid' => $userId, ':content' => "Your account has been suspended. Reason: {$reason}"]);
+
+        $pdo->commit();
+
+        // Send real-time notification
+        sendAdminNotification('suspend', $userId, $admin['id'], [
+            'reason' => $reason,
+            'user_name' => $user['display_name']
+        ]);
+
+        header('Content-Type: application/json');
+        echo json_encode(['success' => true, 'message' => 'User suspended successfully']);
+    } catch (PDOException $e) {
+        $pdo->rollBack();
+        error_log("Suspend user error: " . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['error' => 'Failed to suspend user']);
+    }
+}
+
+/**
+ * Reinstate suspended user with enhanced security
+ */
+function reinstateUserAccount($userId, $data) {
+    global $pdo;
+    $admin = requireAdmin();
+
+    $userId = (int)$userId;
+
+    try {
+        // Get target user
+        $stmt = $pdo->prepare("SELECT id, account_status, role, display_name FROM users WHERE id = :id");
+        $stmt->execute([':id' => $userId]);
+        $user = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$user) {
+            http_response_code(404);
+            echo json_encode(['error' => 'User not found']);
+            return;
+        }
+
+        // Check if admin can manage this user
+        if (!canManageUser($admin, $user)) {
+            http_response_code(403);
+            echo json_encode(['error' => 'Cannot manage this user']);
+            return;
+        }
+
+        if ($user['account_status'] === 'active') {
+            http_response_code(400);
+            echo json_encode(['error' => 'User is already active']);
+            return;
+        }
+
+        $pdo->beginTransaction();
+
+        $pdo->prepare("
+            UPDATE users 
+            SET account_status = 'active', suspended_at = NULL, suspension_reason = NULL
+            WHERE id = :id
+        ")->execute([':id' => $userId]);
+
+        $pdo->prepare("UPDATE posts SET status = 'open' WHERE author_id = :id")
+            ->execute([':id' => $userId]);
+
+        $pdo->prepare("
+            INSERT INTO admin_user_actions (admin_id, user_id, action, reason, created_at)
+            VALUES (:admin_id, :user_id, 'reinstate', :reason, NOW())
+        ")->execute([
+            ':admin_id' => $admin['id'],
+            ':user_id' => $userId,
+            ':reason' => 'Account reinstated by admin'
+        ]);
+
+        $pdo->prepare("
+            INSERT INTO notifications (user_id, type, content, created_at)
+            VALUES (:uid, 'reinstatement', :content, CURRENT_TIMESTAMP)
+        ")->execute([':uid' => $userId, ':content' => 'Your account has been reinstated']);
+
+        $pdo->commit();
+
+        // Send real-time notification
+        sendAdminNotification('reinstate', $userId, $admin['id'], [
+            'user_name' => $user['display_name']
+        ]);
+
+        header('Content-Type: application/json');
+        echo json_encode(['success' => true, 'message' => 'User reinstated successfully']);
+    } catch (PDOException $e) {
+        $pdo->rollBack();
+        error_log("Reinstate user error: " . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['error' => 'Failed to reinstate user']);
+    }
+}
+
+/**
+ * Get admin action logs
+ */
+function getAdminActionLogs($page = 1, $limit = 50) {
     global $pdo;
     requireAdmin();
 
-    $suspend = $data['suspend'] ?? true;
-    $reason = $data['reason'] ?? 'Suspended by admin';
+    $offset = ($page - 1) * $limit;
+    $limit = (int)$limit;
+    $offset = (int)$offset;
 
-    if ($suspend) {
-        $pdo->prepare("UPDATE posts SET status = 'hidden' WHERE author_id = :id")
-            ->execute([':id' => $userId]);
-        $pdo->prepare("UPDATE users SET is_online = 0 WHERE id = :id")
-            ->execute([':id' => $userId]);
-        $pdo->prepare("
-            INSERT INTO notifications (user_id, type, content, created_at)
-            VALUES (:uid, 'suspension', :content, UNIX_TIMESTAMP())
-        ")->execute([':uid' => $userId, ':content' => $reason]);
-    } else {
-        $pdo->prepare("UPDATE posts SET status = 'open' WHERE author_id = :id")
-            ->execute([':id' => $userId]);
-    }
+    $stmt = $pdo->prepare("
+        SELECT 
+            aaa.id, aaa.admin_id, aaa.user_id, aaa.action, aaa.reason, aaa.created_at,
+            admin.display_name AS admin_name,
+            user.display_name AS user_name, user.email AS user_email
+        FROM admin_user_actions aaa
+        LEFT JOIN users admin ON aaa.admin_id = admin.id
+        LEFT JOIN users user ON aaa.user_id = user.id
+        ORDER BY aaa.created_at DESC
+        LIMIT :limit OFFSET :offset
+    ");
+    $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+    $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+    $stmt->execute();
+    $logs = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-    echo json_encode(['success' => true]);
+    header('Content-Type: application/json');
+    echo json_encode($logs);
 }
 
 /**
- * Delete user and all their content
+ * Delete user with enhanced security checks
  */
 function deleteUser($userId) {
     global $pdo;
-    requireAdmin();
+    $admin = requireAdmin();
 
-    $pdo->prepare("DELETE FROM users WHERE id = :id")->execute([':id' => $userId]);
-    echo json_encode(['success' => true]);
+    $userId = (int)$userId;
+
+    try {
+        // Get target user
+        $stmt = $pdo->prepare("SELECT id, role, display_name FROM users WHERE id = :id");
+        $stmt->execute([':id' => $userId]);
+        $user = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$user) {
+            http_response_code(404);
+            echo json_encode(['error' => 'User not found']);
+            return;
+        }
+
+        // Check if admin can manage this user
+        if (!canManageUser($admin, $user)) {
+            http_response_code(403);
+            echo json_encode(['error' => 'Cannot manage this user']);
+            return;
+        }
+
+        // Cannot delete superadmin
+        if ($user['role'] === 'superadmin') {
+            http_response_code(403);
+            echo json_encode(['error' => 'Cannot delete super admin']);
+            return;
+        }
+
+        $pdo->beginTransaction();
+
+        // Log the action
+        $pdo->prepare("
+            INSERT INTO admin_user_actions (admin_id, user_id, action, reason, created_at)
+            VALUES (:admin_id, :user_id, 'delete', :reason, NOW())
+        ")->execute([
+            ':admin_id' => $admin['id'],
+            ':user_id' => $userId,
+            ':reason' => 'User deleted by admin'
+        ]);
+
+        // Delete user and all related data (cascade should handle most of it)
+        $pdo->prepare("DELETE FROM users WHERE id = :id")->execute([':id' => $userId]);
+
+        $pdo->commit();
+
+        header('Content-Type: application/json');
+        echo json_encode(['success' => true, 'message' => 'User deleted successfully']);
+    } catch (PDOException $e) {
+        $pdo->rollBack();
+        error_log("Delete user error: " . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['error' => 'Failed to delete user']);
+    }
 }
 
 /**
@@ -231,7 +541,7 @@ function moderatePost($postId, $data) {
     if ($post) {
         $pdo->prepare("
             INSERT INTO notifications (user_id, type, content, created_at)
-            VALUES (:uid, 'moderation', :content, UNIX_TIMESTAMP())
+            VALUES (:uid, 'moderation', :content, CURRENT_TIMESTAMP)
         ")->execute([
             ':uid' => $post['author_id'],
             ':content' => "Your post was {$action}ed: {$reason}"
@@ -271,7 +581,7 @@ function sendBulkAnnouncement($data) {
     foreach ($users as $user) {
         $pdo->prepare("
             INSERT INTO notifications (user_id, type, content, created_at)
-            VALUES (:uid, 'announcement', :content, UNIX_TIMESTAMP())
+            VALUES (:uid, 'announcement', :content, CURRENT_TIMESTAMP)
         ")->execute([':uid' => $user['id'], ':content' => "{$title}: {$content}"]);
     }
 
@@ -389,4 +699,107 @@ function getAnalytics($period = '7d') {
 
     header('Content-Type: application/json');
     echo json_encode($analytics);
+}
+
+/**
+ * Get all comments for moderation
+ */
+function getAllComments($page = 1, $limit = 50, $status = 'all') {
+    global $pdo;
+    requireAdmin();
+    
+    $offset = ($page - 1) * $limit;
+    
+    // Get comments with user and post information (removed status column as it doesn't exist)
+    $stmt = $pdo->prepare("
+        SELECT 
+            c.id, 
+            c.content, 
+            c.created_at,
+            u.display_name as user_name,
+            u.email as user_email,
+            p.title as post_title,
+            p.id as post_id
+        FROM comments c
+        LEFT JOIN users u ON c.user_id = u.id
+        LEFT JOIN posts p ON c.post_id = p.id
+        ORDER BY c.created_at DESC
+        LIMIT :limit OFFSET :offset
+    ");
+    
+    $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+    $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+    $stmt->execute();
+    
+    $comments = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    
+    // Get total count for pagination
+    $countStmt = $pdo->prepare("SELECT COUNT(*) as total FROM comments c");
+    $countStmt->execute();
+    $total = $countStmt->fetch(PDO::FETCH_ASSOC)['total'];
+    
+    // Debug: Log the results
+    error_log("Comments query result: " . json_encode($comments));
+    error_log("Total comments: " . $total);
+    
+    header('Content-Type: application/json');
+    echo json_encode([
+        'comments' => $comments,
+        'pagination' => [
+            'page' => $page,
+            'limit' => $limit,
+            'total' => $total,
+            'pages' => ceil($total / $limit)
+        ]
+    ]);
+}
+
+/**
+ * Moderate a comment (delete only)
+ */
+function moderateComment($commentId, $data) {
+    global $pdo;
+    
+    error_log("Moderate comment function called with ID: $commentId");
+    error_log("Request data: " . json_encode($data));
+    
+    try {
+        $admin = requireAdmin();
+        error_log("Admin authenticated: " . $admin['id']);
+        
+        $commentId = (int)$commentId;
+        $action = $data['action'] ?? '';
+        
+        error_log("Moderate comment request: ID=$commentId, action=$action");
+        
+        if ($action !== 'delete') {
+            http_response_code(400);
+            echo json_encode(['error' => 'Invalid action. Only delete is supported for comments.']);
+            return;
+        }
+        
+        // Simple test - just try to delete without logging first
+        $stmt = $pdo->prepare("DELETE FROM comments WHERE id = :id");
+        $result = $stmt->execute([':id' => $commentId]);
+        
+        error_log("Comment deletion result: " . ($result ? 'success' : 'failed'));
+        
+        if ($stmt->rowCount() === 0) {
+            http_response_code(404);
+            echo json_encode(['error' => 'Comment not found']);
+            return;
+        }
+        
+        header('Content-Type: application/json');
+        echo json_encode([
+            'success' => true,
+            'message' => 'Comment deleted successfully'
+        ]);
+        
+    } catch (Exception $e) {
+        error_log("Comment moderation error: " . $e->getMessage());
+        error_log("Error trace: " . $e->getTraceAsString());
+        http_response_code(500);
+        echo json_encode(['error' => 'Failed to delete comment: ' . $e->getMessage()]);
+    }
 }

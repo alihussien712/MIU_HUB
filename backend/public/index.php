@@ -6,14 +6,61 @@ declare(strict_types=1);
 header("Access-Control-Allow-Origin: *");
 header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
 header("Access-Control-Allow-Headers: Origin, X-Requested-With, Content-Type, Accept, Authorization, X-User-Email");
-header("Access-Control-Allow-Credentials: true");
 header("Access-Control-Max-Age: 86400");
+
+// Allow Chrome Private Network Access (PNA) preflights when requested
+if (isset($_SERVER['HTTP_ACCESS_CONTROL_REQUEST_PRIVATE_NETWORK'])) {
+    header('Access-Control-Allow-Private-Network: true');
+}
+
 header("Content-Type: application/json; charset=utf-8");
 
 // Handle preflight requests
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit(0);
+}
+
+// ============================================================================
+// IMAGE SERVING - Handle uploads routed through .htaccess
+// ============================================================================
+if (isset($_GET['image'])) {
+    $imageName = $_GET['image'];
+    $uploadsDir = __DIR__ . '/uploads/';
+    $imagePath = $uploadsDir . $imageName;
+    
+    // Security: Validate path is within uploads directory
+    $realImagePath = realpath($imagePath);
+    $realUploadsDir = realpath($uploadsDir);
+    
+    if (!$realImagePath || !$realUploadsDir || !str_starts_with($realImagePath, $realUploadsDir)) {
+        http_response_code(403);
+        exit('Access denied');
+    }
+    
+    // Check if file exists
+    if (!file_exists($realImagePath)) {
+        http_response_code(404);
+        exit('Image not found');
+    }
+    
+    // Get image info and set proper content type
+    $imageInfo = getimagesize($realImagePath);
+    if (!$imageInfo) {
+        http_response_code(400);
+        exit('Invalid image file');
+    }
+    
+    // Set headers for image serving
+    header('Content-Type: ' . $imageInfo['mime']);
+    header('Content-Length: ' . filesize($realImagePath));
+    header('Cache-Control: public, max-age=31536000'); // Cache for 1 year
+    header_remove('Content-Type'); // Remove JSON content type
+    header('Content-Type: ' . $imageInfo['mime']); // Set image content type
+    
+    // Output the image
+    readfile($realImagePath);
+    exit;
 }
 
 // Load all core files
@@ -23,6 +70,7 @@ require_once __DIR__ . "/../src/posts.php";
 require_once __DIR__ . "/../src/messages.php";
 require_once __DIR__ . "/../src/comments.php";
 require_once __DIR__ . "/../src/likes.php";
+require_once __DIR__ . "/../src/reposts.php";
 require_once __DIR__ . "/../src/tags.php";
 require_once __DIR__ . "/../src/reports.php";
 require_once __DIR__ . "/../src/profile.php";
@@ -32,6 +80,8 @@ require_once __DIR__ . "/../src/search.php";
 require_once __DIR__ . "/../src/events.php";
 require_once __DIR__ . "/../src/friends.php";
 require_once __DIR__ . "/../src/realtime.php";
+require_once __DIR__ . "/../src/lost_found_claims.php";
+require_once __DIR__ . "/../src/help_support.php";
 
 // URL parsing
 $uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -79,6 +129,10 @@ if ($path === '/auth/register' && $method === 'POST') {
         json_response(['error' => 'Email, display name and password required'], 400);
     }
 
+    if (!str_ends_with($email, '@miuegypt.edu.eg')) {
+        json_response(['error' => 'Only @miuegypt.edu.eg email addresses are allowed'], 400);
+    }
+
     $stmt = $pdo->prepare("SELECT id FROM users WHERE email = :email");
     $stmt->execute([':email' => $email]);
     if ($stmt->fetch()) {
@@ -86,8 +140,8 @@ if ($path === '/auth/register' && $method === 'POST') {
     }
 
     $hash = password_hash($password, PASSWORD_BCRYPT);
-    $stmt = $pdo->prepare("INSERT INTO users (email, display_name, password_hash, created_at) VALUES (:email, :name, :hash, NOW())");
-    $stmt->execute([':email' => $email, ':name' => $displayName, ':hash' => $hash]);
+    $stmt = $pdo->prepare("INSERT INTO users (email, display_name, password_hash, avatar, created_at) VALUES (:email, :name, :hash, :avatar, NOW())");
+    $stmt->execute([':email' => $email, ':name' => $displayName, ':hash' => $hash, ':avatar' => 'default_avatar.jpg']);
     $id = $pdo->lastInsertId();
 
     // Auto-login after registration
@@ -103,6 +157,7 @@ if ($path === '/auth/register' && $method === 'POST') {
             'email' => $email,
             'displayName' => $displayName,
             'role' => 'user',
+            'avatar' => 'default_avatar.png',
             'emailVerified' => false
         ],
         'token' => $accessToken,
@@ -128,6 +183,7 @@ if ($pathParts[0] === 'posts') {
     if ($method === 'GET' && count($pathParts) === 1) { getPosts(); exit; }
     if ($method === 'POST' && count($pathParts) === 1) { createPost($_POST, $_FILES ?? []); exit; }
     if ($method === 'GET' && count($pathParts) === 2) { getPost((int)$pathParts[1]); exit; }
+    if ($method === 'PUT' && count($pathParts) === 2) { updatePost((int)$pathParts[1], getBody()); exit; }
     if ($method === 'DELETE' && count($pathParts) === 2) { deletePost((int)$pathParts[1]); exit; }
 }
 
@@ -141,6 +197,28 @@ if ($pathParts[0] === 'events') {
     }
     if ($method === 'POST' && count($pathParts) === 2 && $pathParts[1] === 'create') {
         createEvent(getBody());
+        exit;
+    }
+}
+
+// ============================================================================
+// ADMIN EVENTS ROUTES (NEW)
+// ============================================================================
+if ($pathParts[0] === 'admin' && count($pathParts) >= 2 && $pathParts[1] === 'events') {
+    if ($method === 'POST' && count($pathParts) === 3 && $pathParts[2] === 'create') {
+        createAdminEvent(getBody());
+        exit;
+    }
+    if ($method === 'GET' && count($pathParts) === 3 && $pathParts[2] === 'list') {
+        getAdminEvents();
+        exit;
+    }
+    if ($method === 'PUT' && count($pathParts) === 3) {
+        updateAdminEvent(intval($pathParts[2]), getBody());
+        exit;
+    }
+    if ($method === 'DELETE' && count($pathParts) === 3) {
+        deleteAdminEvent(intval($pathParts[2]));
         exit;
     }
 }
@@ -169,6 +247,9 @@ if ($pathParts[0] === 'friends') {
 
     // GET /api/friends/list
     if ($method === 'GET' && count($pathParts) === 2 && $pathParts[1] === 'list') { listFriendsController(); exit; }
+
+    // GET /api/friends/mutual/{userId}
+    if ($method === 'GET' && count($pathParts) === 3 && $pathParts[1] === 'mutual') { mutualFriendsController((int)$pathParts[2]); exit; }
 
     // GET /api/friends/requests/incoming
     if ($method === 'GET' && count($pathParts) === 3 && $pathParts[1] === 'requests' && $pathParts[2] === 'incoming') { incomingRequestsController(); exit; }
@@ -219,6 +300,22 @@ if ($pathParts[0] === 'likes') {
     if ($method === 'GET' && count($pathParts) === 3 && $pathParts[2] === 'status') { checkLikeStatus((int)$pathParts[1]); exit; }
 }
 
+// ============================================================================
+// REPOSTS ROUTES
+// ============================================================================
+if ($pathParts[0] === 'posts' && count($pathParts) >= 3 && $pathParts[2] === 'repost') {
+    if ($method === 'POST' && count($pathParts) === 3) { createRepost((int)$pathParts[1]); exit; }
+    if ($method === 'DELETE' && count($pathParts) === 3) { deleteRepost((int)$pathParts[1]); exit; }
+    if ($method === 'GET' && count($pathParts) === 4 && $pathParts[3] === 'status') { checkRepostStatus((int)$pathParts[1]); exit; }
+    if ($method === 'GET' && count($pathParts) === 4 && $pathParts[3] === 'count') { getRepostCount((int)$pathParts[1]); exit; }
+    if ($method === 'GET' && count($pathParts) === 4 && $pathParts[3] === 'info') { getRepostInfo((int)$pathParts[1]); exit; }
+    if ($method === 'GET' && count($pathParts) === 4 && $pathParts[3] === 'users') { getRepostUsers((int)$pathParts[1]); exit; }
+}
+
+if ($pathParts[0] === 'users' && count($pathParts) >= 3 && $pathParts[2] === 'reposts') {
+    if ($method === 'GET' && count($pathParts) === 3) { getUserReposts((int)$pathParts[1]); exit; }
+}
+
 if ($pathParts[0] === 'tags') {
     if ($method === 'GET' && count($pathParts) === 1) { getAllTags(); exit; }
     if ($method === 'GET' && count($pathParts) === 3 && $pathParts[1] === 'search') { searchPostsByTag($pathParts[2]); exit; }
@@ -226,14 +323,69 @@ if ($pathParts[0] === 'tags') {
 
 if ($pathParts[0] === 'reports') {
     if ($method === 'POST') { createReport(getBody()); exit; }
-    if ($method === 'GET') { getAllReports(); exit; }
     if ($method === 'PUT' && count($pathParts) === 2) { updateReportStatus((int)$pathParts[1], getBody()); exit; }
+    if ($method === 'GET' && count($pathParts) === 3 && $pathParts[2] === 'post-details') { 
+        $postId = (int)$pathParts[1];
+        if ($postId <= 0) {
+            echo json_encode(['success' => false, 'error' => 'Invalid post ID']);
+            exit;
+        }
+        $result = getPostDetailsForAdmin($postId); 
+        echo json_encode($result);
+        exit; 
+    }
+    if ($method === 'GET') { getAllReports(); exit; }
+}
+
+// ============================================================================
+// LOST & FOUND CLAIMS ROUTES
+// ============================================================================
+if ($pathParts[0] === 'lost-found-claims') {
+    if ($method === 'POST') { createLostFoundClaim(getBody()); exit; }
+}
+
+if ($pathParts[0] === 'posts' && count($pathParts) >= 3 && $pathParts[2] === 'lost-found-claims') {
+    if ($method === 'GET' && count($pathParts) === 3) { getLostFoundClaims((int)$pathParts[1]); exit; }
+    if ($method === 'DELETE' && count($pathParts) === 4 && in_array($pathParts[3], ['found', 'lost'])) { 
+        deleteLostFoundClaim((int)$pathParts[1], $pathParts[3]); exit; 
+    }
+    if ($method === 'GET' && count($pathParts) === 4 && $pathParts[3] === 'status') { 
+        checkLostFoundClaimStatus((int)$pathParts[1]); exit; 
+    }
+}
+
+// ============================================================================
+// HELP & SUPPORT CLICKS ROUTES
+// ============================================================================
+if ($pathParts[0] === 'help-support') {
+    if ($method === 'POST') { 
+        $body = getBody();
+        $result = addSupportClick($body['post_id'], $body['user_id']); 
+        echo json_encode($result);
+        exit; 
+    }
+    if ($method === 'GET' && count($pathParts) === 2) { 
+        $result = getSupportClicks((int)$pathParts[1]); 
+        echo json_encode($result);
+        exit; 
+    }
+    if ($method === 'GET' && count($pathParts) === 3 && $pathParts[2] === 'status') { 
+        $result = checkUserSupportStatus((int)$pathParts[1], $_SERVER['HTTP_X_USER_ID'] ?? 0); 
+        echo json_encode($result);
+        exit; 
+    }
+    if ($method === 'DELETE' && count($pathParts) === 2) { 
+        $body = getBody();
+        $result = removeSupportClick($body['post_id'], $body['user_id']); 
+        echo json_encode($result);
+        exit; 
+    }
 }
 
 if ($pathParts[0] === 'profile') {
     if ($method === 'GET' && count($pathParts) === 2) { getUserProfile((int)$pathParts[1]); exit; }
     if ($method === 'PUT' && count($pathParts) === 1) { updateProfile(getBody(), $_FILES); exit; }
-    if ($method === 'POST' && count($pathParts) === 2 && $pathParts[1] === 'avatar') { uploadProfilePicture($_FILES); exit; }
+    if ($method === 'POST' && count($pathParts) === 3 && $pathParts[2] === 'avatar') { uploadProfilePicture($_FILES); exit; }
     if ($method === 'PUT' && count($pathParts) === 2 && $pathParts[1] === 'online') { $data = getBody(); updateOnlineStatus($data['online'] ?? true); exit; }
     if ($method === 'GET' && count($pathParts) === 2 && $pathParts[1] === 'online') { getOnlineUsers(); exit; }
 }
@@ -271,161 +423,120 @@ if ($pathParts[0] === 'online-users' && $method === 'GET') {
     exit;
 }
 
-if ($pathParts[0] === 'search') {
-    // Set error reporting for this script
-    error_reporting(E_ALL);
-    ini_set('display_errors', 1);
-    
-    header('Content-Type: application/json');
-    $query = trim($_GET['q'] ?? '');
-    
-    // Log the request
-    error_log("Search request received. Query: " . $query);
-    error_log("Request URI: " . $_SERVER['REQUEST_URI']);
-    error_log("Request Method: " . $_SERVER['REQUEST_METHOD']);
-    
-    try {
-        // Check database connection
-        if (!isset($pdo)) {
-            error_log("Database connection is not established");
-            throw new Exception('Database connection not established');
-        }
-        
-        // Test the database connection
-        try {
-            $pdo->query('SELECT 1');
-        } catch (PDOException $e) {
-            error_log("Database connection test failed: " . $e->getMessage());
-            throw new Exception('Database connection test failed: ' . $e->getMessage());
-        }
-        
-        // Check if this is a user search
-        if (count($pathParts) === 2 && $pathParts[1] === 'users') {
-            searchUsers($query);
-            exit;
-        }
-        
-        // Check if this is a post search (main search endpoint)
-        if (count($pathParts) === 1) {
-            // Check if required tables exist with more detailed logging
-            $tables = ['posts', 'users'];
-            $missingTables = [];
-            $allTables = [];
-            
-            // First, get all tables in the database
-            try {
-                $result = $pdo->query("SHOW TABLES");
-                $allTables = $result->fetchAll(PDO::FETCH_COLUMN);
-                error_log("Available tables: " . print_r($allTables, true));
-                
-                foreach ($tables as $table) {
-                    if (!in_array($table, $allTables)) {
-                        $missingTables[] = $table;
-                    }
-                }
-                
-                if (!empty($missingTables)) {
-                    error_log("Missing tables: " . print_r($missingTables, true));
-                    throw new Exception('Required database tables are missing: ' . implode(', ', $missingTables));
-                }
-                
-            } catch (PDOException $e) {
-                error_log("Error checking tables: " . $e->getMessage());
-                throw new Exception('Error checking database tables: ' . $e->getMessage());
-            }
-            
-            // Simple search query that works with the basic schema
-            $searchQuery = "%$query%";
-            
-            // First, log the columns in the posts and users tables for debugging
-            try {
-                $columns = $pdo->query("SHOW COLUMNS FROM posts")->fetchAll(PDO::FETCH_COLUMN);
-                error_log("Columns in posts table: " . print_r($columns, true));
-                
-                $columns = $pdo->query("SHOW COLUMNS FROM users")->fetchAll(PDO::FETCH_COLUMN);
-                error_log("Columns in users table: " . print_r($columns, true));
-            } catch (Exception $e) {
-                error_log("Error getting column info: " . $e->getMessage());
-            }
-            
-            // Build the query with error handling
-            try {
-                $sql = "
-                    SELECT p.*, 
-                           u.display_name as author_name, 
-                           '' as author_avatar
-                    FROM posts p
-                    JOIN users u ON p.author_id = u.id
-                    WHERE p.description LIKE :query 
-                       OR p.title LIKE :query
-                    ORDER BY p.created_at DESC
-                    LIMIT 50
-                ";
-                
-                error_log("Executing SQL: " . str_replace("\n", " ", $sql));
-                error_log("With params: " . print_r([':query' => $searchQuery], true));
-                
-            } catch (Exception $e) {
-                error_log("Error building query: " . $e->getMessage());
-                throw new Exception('Error building search query: ' . $e->getMessage());
-            }
-            
-            $stmt = $pdo->prepare($sql);
-            $stmt->execute([':query' => $searchQuery]);
-            $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
-            
-            // Add like and comment counts if the tables exist
-            foreach ($results as &$post) {
-                try {
-                    $stmt = $pdo->prepare("SELECT COUNT(*) as count FROM likes WHERE post_id = :post_id");
-                    $stmt->execute([':post_id' => $post['id']]);
-                    $post['like_count'] = (int)$stmt->fetch()['count'];
-                    
-                    $stmt = $pdo->prepare("SELECT COUNT(*) as count FROM comments WHERE post_id = :post_id");
-                    $stmt->execute([':post_id' => $post['id']]);
-                    $post['comment_count'] = (int)$stmt->fetch()['count'];
-                } catch (Exception $e) {
-                    // If there's an error (e.g., table doesn't exist), set default values
-                    $post['like_count'] = 0;
-                    $post['comment_count'] = 0;
-                }
-            }
-            
-            echo json_encode([
-                'success' => true,
-                'data' => $results,
-                'count' => count($results)
-            ]);
-            exit;
-        }
-        
-        // If we get here, the endpoint doesn't exist
-        http_response_code(404);
-        echo json_encode(['success' => false, 'error' => 'Endpoint not found']);
-        
-    } catch (Exception $e) {
-        error_log("Search error: " . $e->getMessage());
-        error_log("Stack trace: " . $e->getTraceAsString());
-        
-        http_response_code(500);
-        echo json_encode([
-            'success' => false,
-            'error' => 'Search failed',
-            'message' => $e->getMessage(),
-            'trace' => $e->getTraceAsString()
-        ]);
-    }
-    exit;
-}
+	if ($pathParts[0] === 'search') {
+	    header('Content-Type: application/json');
+	    $query = trim($_GET['q'] ?? '');
+
+	    try {
+	        if (!isset($pdo)) {
+	            throw new Exception('Database connection not established');
+	        }
+
+	        // User search: delegate to dedicated searchUsers implementation
+	        if (count($pathParts) === 2 && $pathParts[1] === 'users') {
+	            searchUsers($query);
+	            exit;
+	        }
+
+	        // Main post search endpoint
+	        if (count($pathParts) === 1) {
+	            $searchQuery = "%$query%";
+
+	            $sql = "
+	                SELECT p.*, 
+	                       u.display_name as author_name, 
+	                       '' as author_avatar
+	                FROM posts p
+	                JOIN users u ON p.author_id = u.id
+	                WHERE p.description LIKE :query 
+	                   OR p.title LIKE :query
+	                ORDER BY p.created_at DESC
+	                LIMIT 50
+	            ";
+
+	            $stmt = $pdo->prepare($sql);
+	            $stmt->execute([':query' => $searchQuery]);
+	            $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+	            // Efficiently load like and comment counts in two aggregate queries
+	            $postIds = array_column($results, 'id');
+	            $likesMap = [];
+	            $commentsMap = [];
+
+	            if (!empty($postIds)) {
+	                $placeholders = implode(',', array_fill(0, count($postIds), '?'));
+
+	                try {
+	                    $likesStmt = $pdo->prepare("
+	                        SELECT post_id, COUNT(*) AS count
+	                        FROM likes
+	                        WHERE post_id IN ($placeholders)
+	                        GROUP BY post_id
+	                    ");
+	                    $likesStmt->execute($postIds);
+	                    foreach ($likesStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+	                        $likesMap[$row['post_id']] = (int)$row['count'];
+	                    }
+
+	                    $commentsStmt = $pdo->prepare("
+	                        SELECT post_id, COUNT(*) AS count
+	                        FROM comments
+	                        WHERE post_id IN ($placeholders)
+	                        GROUP BY post_id
+	                    ");
+	                    $commentsStmt->execute($postIds);
+	                    foreach ($commentsStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+	                        $commentsMap[$row['post_id']] = (int)$row['count'];
+	                    }
+	                } catch (Exception $e) {
+	                    // On any failure, fall back to default zeros; response
+	                    // shape is preserved and search still works.
+	                    $likesMap = [];
+	                    $commentsMap = [];
+	                }
+	            }
+
+	            foreach ($results as &$post) {
+	                $pid = $post['id'];
+	                $post['like_count'] = $likesMap[$pid] ?? 0;
+	                $post['comment_count'] = $commentsMap[$pid] ?? 0;
+	            }
+
+	            echo json_encode([
+	                'success' => true,
+	                'data'    => $results,
+	                'count'   => count($results),
+	            ]);
+	            exit;
+	        }
+
+	        // Unknown /search variant
+	        http_response_code(404);
+	        echo json_encode(['success' => false, 'error' => 'Endpoint not found']);
+
+	    } catch (Exception $e) {
+	        http_response_code(500);
+	        echo json_encode([
+	            'success' => false,
+	            'error'   => 'Search failed',
+	            'message' => $e->getMessage(),
+	        ]);
+	    }
+	    exit;
+	}
 
 if ($pathParts[0] === 'admin') {
     if ($method === 'GET' && count($pathParts) === 2 && $pathParts[1] === 'stats') { getDashboardStats(); exit; }
     if ($method === 'GET' && count($pathParts) === 2 && $pathParts[1] === 'users') { $page = $_GET['page'] ?? 1; getAllUsers((int)$page); exit; }
     if ($method === 'PUT' && count($pathParts) === 4 && $pathParts[1] === 'users' && $pathParts[3] === 'role') { updateUserRole((int)$pathParts[2], getBody()); exit; }
-    if ($method === 'POST' && count($pathParts) === 4 && $pathParts[1] === 'users' && $pathParts[3] === 'suspend') { suspendUser((int)$pathParts[2], getBody()); exit; }
+    if ($method === 'POST' && count($pathParts) === 4 && $pathParts[1] === 'users' && $pathParts[3] === 'suspend') { suspendUserAccount((int)$pathParts[2], getBody()); exit; }
+    if ($method === 'POST' && count($pathParts) === 4 && $pathParts[1] === 'users' && $pathParts[3] === 'reinstate') { reinstateUserAccount((int)$pathParts[2], getBody()); exit; }
+    if ($method === 'GET' && count($pathParts) === 2 && $pathParts[1] === 'action-logs') { $page = $_GET['page'] ?? 1; getAdminActionLogs((int)$page); exit; }
     if ($method === 'DELETE' && count($pathParts) === 3 && $pathParts[1] === 'users') { deleteUser((int)$pathParts[2]); exit; }
     if ($method === 'GET' && count($pathParts) === 2 && $pathParts[1] === 'posts') { $page = $_GET['page'] ?? 1; $status = $_GET['status'] ?? 'all'; getAllPosts((int)$page, 50, $status); exit; }
     if ($method === 'PUT' && count($pathParts) === 4 && $pathParts[1] === 'posts' && $pathParts[3] === 'moderate') { moderatePost((int)$pathParts[2], getBody()); exit; }
+    if ($method === 'GET' && count($pathParts) === 2 && $pathParts[1] === 'comments') { $page = $_GET['page'] ?? 1; $status = $_GET['status'] ?? 'all'; getAllComments((int)$page, 50, $status); exit; }
+    if ($method === 'PUT' && count($pathParts) === 4 && $pathParts[1] === 'comments' && $pathParts[3] === 'moderate') { moderateComment((int)$pathParts[2], getBody()); exit; }
     if ($method === 'POST' && count($pathParts) === 2 && $pathParts[1] === 'announcement') { sendBulkAnnouncement(getBody()); exit; }
     if ($method === 'GET' && count($pathParts) === 2 && $pathParts[1] === 'activity') { $page = $_GET['page'] ?? 1; getActivityLogs((int)$page); exit; }
     if ($method === 'GET' && count($pathParts) === 2 && $pathParts[1] === 'analytics') { $period = $_GET['period'] ?? '7d'; getAnalytics($period); exit; }

@@ -1,4 +1,10 @@
 # 🚀 MIU Hub - Quick Start Guide
+1) cd frontend && npm install
+2) npm run dev
+3) cd backend && php -S localhost:8000 -t public or  php -S 127.0.0.1:8000 -t public
+4) cd backend\realtime && npm install or node server.js
+
+
 
 ## ⚡ **INSTANT SETUP (5 Minutes)**
 

@@ -49,7 +49,7 @@ function createComment($data) {
     // ✅ MySQL TIMESTAMP is auto-handled with DEFAULT CURRENT_TIMESTAMP
     $stmt = $pdo->prepare("
         INSERT INTO comments (post_id, user_id, content, created_at)
-        VALUES (:post_id, :user_id, :content, UNIX_TIMESTAMP())
+        VALUES (:post_id, :user_id, :content, CURRENT_TIMESTAMP)
     ");
     $stmt->execute([
         ':post_id' => $postId,
@@ -71,7 +71,7 @@ function createComment($data) {
     if ($post && $post['author_id'] != $user['id']) {
         $pdo->prepare("
             INSERT INTO notifications (user_id, type, content, link, created_at)
-            VALUES (:uid, 'comment', :content, :link, UNIX_TIMESTAMP())
+            VALUES (:uid, 'comment', :content, :link, CURRENT_TIMESTAMP)
         ")->execute([
             ':uid' => $post['author_id'],
             ':content' => $user['display_name'] . ' commented on your post',
@@ -174,7 +174,7 @@ function addCommentRealtime() {
 
         $insert = $pdo->prepare("
             INSERT INTO comments (post_id, user_id, content, created_at)
-            VALUES (:post_id, :user_id, :content, UNIX_TIMESTAMP())
+            VALUES (:post_id, :user_id, :content, CURRENT_TIMESTAMP)
         ");
         $insert->execute([
             ':post_id' => $postId,
@@ -192,15 +192,20 @@ function addCommentRealtime() {
         $post = $postStmt->fetch(PDO::FETCH_ASSOC);
 
         if ($post && (int)$post['author_id'] !== (int)$user['id']) {
-            $notify = $pdo->prepare("
-                INSERT INTO notifications (user_id, type, content, link, created_at)
-                VALUES (:uid, 'comment', :content, :link, UNIX_TIMESTAMP())
-            ");
-            $notify->execute([
-                ':uid' => $post['author_id'],
-                ':content' => $user['display_name'] . ' commented on your post',
-                ':link' => '/post/' . $postId
-            ]);
+            try {
+                $notify = $pdo->prepare("
+                    INSERT INTO notifications (user_id, type, content, link, created_at)
+                    VALUES (:uid, 'comment', :content, :link, CURRENT_TIMESTAMP)
+                ");
+                $notify->execute([
+                    ':uid' => $post['author_id'],
+                    ':content' => $user['display_name'] . ' commented on your post',
+                    ':link' => '/post/' . $postId
+                ]);
+            } catch (PDOException $e) {
+                // Log notification error but don't fail the comment operation
+                error_log('Notification creation failed: ' . $e->getMessage());
+            }
         }
 
         $comment = fetchCommentWithAuthor($commentId);

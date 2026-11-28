@@ -4,9 +4,24 @@ import { FiMail, FiLock, FiUser, FiEye, FiEyeOff, FiArrowRight, FiAlertCircle, F
 import client, { setAuthToken } from '../api/api';
 import Threads from '../components/Threads';
 import { useFeedback } from '../hooks/useFeedback.jsx';
+import toast from 'react-hot-toast';
 
-// Animated Input Component
-const AnimatedInput = ({ icon: Icon, type, placeholder, value, onChange, required, ...props }) => {
+/**
+ * Animated Input Component
+ * 
+ * A reusable input component with animated focus states and password visibility toggle.
+ * Features include icon display, focus animations, and password show/hide functionality.
+ * 
+ * @param {Object} props - Component props
+ * @param {React.ComponentType} props.icon - Icon component to display
+ * @param {string} props.type - Input type (text, email, password)
+ * @param {string} props.placeholder - Placeholder text
+ * @param {string} props.value - Input value
+ * @param {Function} props.onChange - Change handler function
+ * @param {boolean} props.required - Whether input is required
+ * @returns {JSX.Element} Animated input component
+ */
+const AnimatedInput = ({ icon: Icon, type, placeholder, value, onChange, required, showMIUBadge = false, ...props }) => {
   const [isFocused, setIsFocused] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
@@ -29,6 +44,13 @@ const AnimatedInput = ({ icon: Icon, type, placeholder, value, onChange, require
           required={required}
           {...props}
         />
+        {showMIUBadge && (
+          <div className="px-3 flex items-center">
+            <div className="bg-red-100 text-red-600 px-2 py-1 rounded-full text-xs font-medium">
+              MIU Only
+            </div>
+          </div>
+        )}
         {type === 'password' && (
           <button
             type="button"
@@ -43,7 +65,18 @@ const AnimatedInput = ({ icon: Icon, type, placeholder, value, onChange, require
   );
 };
 
-// Action Button Component
+/**
+ * Action Button Component
+ * 
+ * A reusable button component with loading states and animations.
+ * Features include loading spinner, disabled states, and hover/tap animations.
+ * 
+ * @param {Object} props - Component props
+ * @param {React.ReactNode} props.children - Button content
+ * @param {boolean} props.loading - Whether button is in loading state
+ * @param {...any} props - Additional button props
+ * @returns {JSX.Element} Action button component
+ */
 const ActionButton = ({ children, loading, ...props }) => (
   <motion.button
     className={`w-full py-4 px-6 rounded-xl font-semibold text-white ${
@@ -73,7 +106,17 @@ const ActionButton = ({ children, loading, ...props }) => (
   </motion.button>
 );
 
-// Main Login Component
+/**
+ * Main Login Component
+ * 
+ * Handles user authentication including login and registration.
+ * Features form validation, error handling, and smooth animations.
+ * Switches between login and registration modes.
+ * 
+ * @param {Object} props - Component props
+ * @param {Function} props.onLogin - Callback function after successful login
+ * @returns {JSX.Element} Login component
+ */
 export default function Login({ onLogin }) {
   const [form, setForm] = useState({
     email: '',
@@ -83,22 +126,54 @@ export default function Login({ onLogin }) {
   });
   const [isLogin, setIsLogin] = useState(true);
   const [error, setError] = useState('');
+  const [showEmailWarning, setShowEmailWarning] = useState(false);
   const { isLoading, withFeedback } = useFeedback();
 
   useEffect(() => {
     setForm({ email: '', password: '', displayName: '', confirmPassword: '' });
     setError('');
+    setShowEmailWarning(false);
   }, [isLogin]);
 
+  /**
+   * Form submission handler
+   * 
+   * Handles both login and registration form submissions.
+   * Validates form data, makes API calls, and handles authentication flow.
+   * 
+   * @param {React.FormEvent} e - Form submission event
+   * @returns {Promise<void>} Promise that resolves when submission is complete
+   */
   const submit = async (e) => {
     e.preventDefault();
     setError('');
     
+    /**
+     * Authentication operation handler
+     * 
+     * Performs the actual login or registration API call.
+     * Validates tokens, stores user data, and triggers login callback.
+     * 
+     * @returns {Promise<Object>} Promise resolving to user and token data
+     * @throws {Error} When authentication fails or token is invalid
+     */
     const authOperation = async () => {
+      const trimmedEmail = form.email.trim();
+      
+      if (!trimmedEmail.endsWith('@miuegypt.edu.eg')) {
+        toast.error('Only MIU email addresses are allowed', {
+          style: {
+            background: '#0D0D0D',
+            color: '#FFFFFF',
+          },
+        });
+        throw new Error('Only MIU email addresses are allowed');
+      }
+      
       let res;
       if (isLogin) {
         res = await client.post('/auth/login', {
-          email: form.email.trim(),
+          email: trimmedEmail,
           password: form.password,
         });
       } else {
@@ -106,7 +181,7 @@ export default function Login({ onLogin }) {
           throw new Error('Passwords do not match');
         }
         res = await client.post('/auth/register', {
-          email: form.email.trim(),
+          email: trimmedEmail,
           password: form.password,
           displayName: form.displayName.trim(),
         });
@@ -179,6 +254,22 @@ export default function Login({ onLogin }) {
             <p className="text-gray-700 text-lg font-medium">
               {isLogin ? 'Welcome back! Please sign in' : 'Create your account'}
             </p>
+            {showEmailWarning && (
+              <motion.div 
+                className="mt-2 p-3 bg-red-50 border border-red-200 rounded-lg"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+              >
+                <div className="flex items-center space-x-2 text-sm">
+                  <FiAlertCircle className="w-4 h-4 text-red-500" />
+                  <span className="text-red-700 font-medium">MIU Email Required</span>
+                </div>
+                <p className="text-xs text-red-600 mt-1">
+                  Use your MIU email address (@miuegypt.edu.eg) to access the platform
+                </p>
+              </motion.div>
+            )}
           </div>
 
           {/* Enhanced Tab Navigation with Sliding Underline */}
@@ -264,10 +355,20 @@ export default function Login({ onLogin }) {
               autoComplete="email"
               icon={FiMail}
               type="email"
-              placeholder="Email"
+              placeholder="your.email@miuegypt.edu.eg"
               value={form.email}
-              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              onChange={(e) => {
+                const newEmail = e.target.value;
+                setForm({ ...form, email: newEmail });
+                // Show warning only for signup with non-MIU email
+                if (!isLogin && newEmail && !newEmail.endsWith('@miuegypt.edu.eg')) {
+                  setShowEmailWarning(true);
+                } else {
+                  setShowEmailWarning(false);
+                }
+              }}
               required
+              showMIUBadge={false}
             />
 
             <AnimatedInput

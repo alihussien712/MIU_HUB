@@ -1,0 +1,25 @@
+# Node / frontend
+frontend/node_modules/
+frontend/dist/
+frontend/dev-dist/
+
+# PHP / backend
+backend/vendor/
+backend/.env
+backend/.env.local
+
+# Logs and runtime files
+*.log
+*.log.*
+nohup.out
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Build artifacts
+*.cache
+*.tmp
+

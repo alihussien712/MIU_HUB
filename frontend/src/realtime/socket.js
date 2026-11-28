@@ -31,6 +31,11 @@ function createSocket() {
     cbs.forEach(cb => cb(data));
   });
 
+  socket.on('repost', (data) => {
+    const cbs = listeners.get('repost') || [];
+    cbs.forEach(cb => cb(data));
+  });
+
   socket.on('connect_error', (err) => {
     console.warn('Realtime connect error', err.message || err);
   });

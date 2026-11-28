@@ -1,20 +1,30 @@
 import { Toaster as HotToaster, toast } from 'react-hot-toast';
 
+// Base styles for all toasts
+const baseStyles = {
+  padding: '12px 20px',
+  borderRadius: '8px',
+  fontSize: '14px',
+  fontWeight: 500,
+  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
+};
+
+// Base icon theme
+const baseIconTheme = {
+  primary: 'white',
+};
+
 // Toast configuration
 const toastConfig = {
   // Success toast
   success: {
     style: {
+      ...baseStyles,
       background: '#6C63FF',
       color: 'white',
-      padding: '12px 20px',
-      borderRadius: '8px',
-      fontSize: '14px',
-      fontWeight: 500,
-      boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
     },
     iconTheme: {
-      primary: 'white',
+      ...baseIconTheme,
       secondary: '#6C63FF',
     },
     duration: 3000,
@@ -22,16 +32,12 @@ const toastConfig = {
   // Error toast
   error: {
     style: {
+      ...baseStyles,
       background: '#FF4D4F',
       color: 'white',
-      padding: '12px 20px',
-      borderRadius: '8px',
-      fontSize: '14px',
-      fontWeight: 500,
-      boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
     },
     iconTheme: {
-      primary: 'white',
+      ...baseIconTheme,
       secondary: '#FF4D4F',
     },
     duration: 5000,
@@ -39,16 +45,12 @@ const toastConfig = {
   // Loading toast
   loading: {
     style: {
+      ...baseStyles,
       background: '#6C63FF',
       color: 'white',
-      padding: '12px 20px',
-      borderRadius: '8px',
-      fontSize: '14px',
-      fontWeight: 500,
-      boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
     },
     iconTheme: {
-      primary: 'white',
+      ...baseIconTheme,
       secondary: 'transparent',
     },
   },
@@ -61,13 +63,7 @@ const Toast = () => (
     toastOptions={{
       ...toastConfig,
       // Default style for all toasts
-      style: {
-        padding: '12px 20px',
-        borderRadius: '8px',
-        fontSize: '14px',
-        fontWeight: 500,
-        boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
-      },
+      style: baseStyles,
     }}
   />
 );

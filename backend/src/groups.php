@@ -4,6 +4,34 @@ global $pdo;
 require_once __DIR__ . '/auth_jwt.php';
 require_once __DIR__ . '/db.php';
 use MiuHub\ProductionJWT;
+
+/**
+ * Verify user authentication and group membership
+ * @param int $groupId
+ * @return array|null User data if valid, null otherwise
+ */
+function verifyGroupMembership($groupId) {
+    global $pdo;
+    
+    $user = getUserFromJwt();
+    if (!$user) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Unauthorized']);
+        return null;
+    }
+    
+    // Verify membership
+    $stmt = $pdo->prepare("SELECT 1 FROM group_members WHERE group_id = :group_id AND user_id = :user_id");
+    $stmt->execute([':group_id' => $groupId, ':user_id' => $user['id']]);
+    if (!$stmt->fetch()) {
+        http_response_code(403);
+        echo json_encode(['error' => 'Not a member of this group']);
+        return null;
+    }
+    
+    return $user;
+}
+
 /**
  * Create group
  */
@@ -101,19 +129,8 @@ function getUserGroups() {
 function getGroupDetails($groupId) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = verifyGroupMembership($groupId);
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
-        return;
-    }
-    
-    // Verify membership
-    $stmt = $pdo->prepare("SELECT 1 FROM group_members WHERE group_id = :group_id AND user_id = :user_id");
-    $stmt->execute([':group_id' => $groupId, ':user_id' => $user['id']]);
-    if (!$stmt->fetch()) {
-        http_response_code(403);
-        echo json_encode(['error' => 'Not a member of this group']);
         return;
     }
     
@@ -151,19 +168,8 @@ function getGroupDetails($groupId) {
 function getGroupMessages($groupId) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = verifyGroupMembership($groupId);
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
-        return;
-    }
-    
-    // Verify membership
-    $stmt = $pdo->prepare("SELECT 1 FROM group_members WHERE group_id = :group_id AND user_id = :user_id");
-    $stmt->execute([':group_id' => $groupId, ':user_id' => $user['id']]);
-    if (!$stmt->fetch()) {
-        http_response_code(403);
-        echo json_encode(['error' => 'Not a member of this group']);
         return;
     }
     

@@ -50,7 +50,7 @@ function searchUsers($query = '') {
     }
 
     // Always select these core columns
-    $select = ['id', 'display_name', 'email', 'role'];
+    $select = ['id', 'display_name', 'email', 'role', 'account_status', 'suspension_reason', 'suspended_at'];
 
     // Append optional columns only if present in schema
     foreach ($optionalCols as $col) {
@@ -83,9 +83,17 @@ function searchUsers($query = '') {
 
     // Ensure the output always contains the expected keys (with safe defaults)
     foreach ($results as &$result) {
-        // avatar fallback
-        if (!array_key_exists('avatar', $result) || empty($result['avatar'])) {
-            $result['avatar'] = '/uploads/avatars/default.png';
+        // Check if user is suspended and remove avatar if so
+        if (($result['account_status'] ?? 'active') === 'suspended') {
+            $result['avatar'] = null;
+            $result['suspended'] = true;
+            $result['suspension_reason'] = $result['suspension_reason'] ?? 'Account suspended';
+            $result['suspended_at'] = $result['suspended_at'];
+        } else {
+            // avatar fallback - let frontend handle missing avatars
+            if (!array_key_exists('avatar', $result)) {
+                $result['avatar'] = null;
+            }
         }
         // reputation fallback
         if (!array_key_exists('reputation', $result)) {

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Toaster } from 'react-hot-toast';
 import App from './app';
 import './styles.css';
+// Entry point for MIU_HUB React app
 
 const root = createRoot(document.getElementById('root'));
 

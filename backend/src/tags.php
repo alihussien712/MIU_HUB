@@ -87,12 +87,38 @@ function searchPostsByTag($tagName) {
         ORDER BY p.created_at DESC
     ");
     $stmt->execute([':tag_name' => strtolower(trim($tagName))]);
-    $posts = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    
-    foreach ($posts as &$post) {
-        $post['images'] = $post['images'] ? json_decode($post['images'], true) : [];
-        $post['tags'] = getPostTags($post['id']);
-    }
+	    $posts = $stmt->fetchAll(PDO::FETCH_ASSOC);
+	    
+	    // Preload tags for all posts in a single query to avoid N+1 queries
+	    $tagsByPost = [];
+	    if (!empty($posts)) {
+	        $postIds = array_column($posts, 'id');
+	        $placeholders = implode(',', array_fill(0, count($postIds), '?'));
+	
+	        $tagsStmt = $pdo->prepare("
+	            SELECT pt.post_id, t.*
+	            FROM post_tags pt
+	            INNER JOIN tags t ON pt.tag_id = t.id
+	            WHERE pt.post_id IN ($placeholders)
+	        ");
+	        $tagsStmt->execute($postIds);
+	        $allTags = $tagsStmt->fetchAll(PDO::FETCH_ASSOC);
+	
+	        foreach ($allTags as $row) {
+	            $postId = $row['post_id'];
+	            unset($row['post_id']); // keep tag shape consistent with getPostTags
+	            if (!isset($tagsByPost[$postId])) {
+	                $tagsByPost[$postId] = [];
+	            }
+	            $tagsByPost[$postId][] = $row;
+	        }
+	    }
+	    
+	    foreach ($posts as &$post) {
+	        $post['images'] = $post['images'] ? json_decode($post['images'], true) : [];
+	        $postId = $post['id'];
+	        $post['tags'] = $tagsByPost[$postId] ?? [];
+	    }
     
     header('Content-Type: application/json');
     echo json_encode($posts);

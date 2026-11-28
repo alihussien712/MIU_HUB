@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Clock } from "lucide-react";
+import { Clock, Search, Eye } from "lucide-react";
 import { motion } from "framer-motion";
 import { showSuccess, showError, showLoading } from '../utils/toast';
 import { PostSkeleton } from './Skeleton';
@@ -28,6 +28,15 @@ export default function PostCard({ post, onView, index = 0, onDelete, onUpdate, 
     exchange: "bg-green-100 text-green-800",
     announcement: "bg-blue-100 text-blue-800",
     help: "bg-yellow-100 text-yellow-800",
+  };
+
+  // Lost & Found type specific colors and icons
+  const getLostFoundTypeDisplay = (post) => {
+    if (post.category !== 'lost_found' || !post.lost_found_type) return null;
+    
+    return post.lost_found_type === 'lost' 
+      ? { color: 'bg-red-500 text-white', icon: Search, label: 'LOST' }
+      : { color: 'bg-green-500 text-white', icon: Eye, label: 'FOUND' };
   };
 
   const images = Array.isArray(post.images)
@@ -181,17 +190,38 @@ export default function PostCard({ post, onView, index = 0, onDelete, onUpdate, 
       onClick={() => onView && onView(post)}
     >
       <div className="p-6">
-      {/* Category + Status */}
+      {/* Category + Status + Lost/Found Type */}
       <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <span
+            className={`px-2 py-1 rounded text-xs font-semibold ${
+              categoryColors[post.category] || "bg-gray-100 text-gray-800"
+            }`}
+          >
+            {post.category?.replace("_", " ").toUpperCase() || "GENERAL"}
+          </span>
+          
+          {/* Lost & Found Type Badge */}
+          {(() => {
+            const lostFoundDisplay = getLostFoundTypeDisplay(post);
+            if (!lostFoundDisplay) return null;
+            
+            const Icon = lostFoundDisplay.icon;
+            return (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.8 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-bold ${lostFoundDisplay.color}`}
+              >
+                <Icon size={12} />
+                <span>{lostFoundDisplay.label}</span>
+              </motion.div>
+            );
+          })()}
+        </div>
+        
         <span
-          className={`px-2 py-1 rounded text-xs font-semibold ${
-            categoryColors[post.category] || "bg-gray-100 text-gray-800"
-          }`}
-        >
-          {post.category?.replace("_", " ").toUpperCase() || "GENERAL"}
-        </span>
-        <span
-          className={`ml-2 px-2 py-1 rounded text-xs ${
+          className={`px-2 py-1 rounded text-xs ${
             post.status === "open"
               ? "bg-green-100 text-green-800"
               : "bg-gray-100 text-gray-800"

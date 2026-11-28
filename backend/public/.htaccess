@@ -1,0 +1,8 @@
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^api(/.*)?$ index.php [QSA,NC,L]
+
+# Route image requests through PHP API to ensure CORS headers
+RewriteRule ^uploads/(.*)$ index.php?image=$1 [QSA,NC,L]
+

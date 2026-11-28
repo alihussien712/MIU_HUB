@@ -39,12 +39,32 @@ function uploadProfilePicture($files) {
         return;
     }
 
-    $ext = pathinfo($file['name'], PATHINFO_EXTENSION);
-    $dstDir = __DIR__ . '/../public/uploads/avatars';
-    if (!is_dir($dstDir)) mkdir($dstDir, 0755, true);
+    $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+    if (!$ext) {
+        $mimeToExt = [
+            'image/jpeg' => 'jpg',
+            'image/png' => 'png',
+            'image/gif' => 'gif',
+            'image/webp' => 'webp'
+        ];
+        $ext = $mimeToExt[$file['type']] ?? 'jpg';
+    }
 
-    $filename = 'avatar_' . $user['id'] . '_' . time() . '.' . $ext;
-    $dstPath = "$dstDir/$filename";
+    $dstDir = __DIR__ . '/../public/uploads/profilepic';
+    if (!is_dir($dstDir) && !mkdir($dstDir, 0755, true) && !is_dir($dstDir)) {
+        http_response_code(500);
+        echo json_encode(['error' => 'Failed to prepare upload directory']);
+        return;
+    }
+
+    try {
+        $uniqueSuffix = bin2hex(random_bytes(4));
+    } catch (Exception $e) {
+        $uniqueSuffix = uniqid();
+    }
+
+    $filename = sprintf('avatar_%d_%s.%s', (int)$user['id'], $uniqueSuffix, $ext);
+    $dstPath = $dstDir . '/' . $filename;
 
     if (!move_uploaded_file($file['tmp_name'], $dstPath)) {
         http_response_code(500);
@@ -54,16 +74,25 @@ function uploadProfilePicture($files) {
 
     // Delete old avatar if exists
     if (!empty($user['avatar'])) {
-        $oldPath = $dstDir . '/' . basename($user['avatar']);
-        if (file_exists($oldPath)) @unlink($oldPath);
+        $relativeOldPath = '/' . ltrim($user['avatar'], '/\\');
+        $oldPath = realpath(__DIR__ . '/../public' . $relativeOldPath);
+        $uploadsRoot = realpath(__DIR__ . '/../public/uploads');
+        if ($oldPath && $uploadsRoot && strncmp($oldPath, $uploadsRoot, strlen($uploadsRoot)) === 0 && is_file($oldPath)) {
+            @unlink($oldPath);
+        }
     }
 
     // Update database
-    $avatarUrl = '/uploads/avatars/' . $filename;
+    $avatarUrl = '/uploads/profilepic/' . $filename;
     $pdo->prepare("UPDATE users SET avatar = :avatar WHERE id = :id")
         ->execute([':avatar' => $avatarUrl, ':id' => $user['id']]);
 
-    echo json_encode(['success' => true, 'avatarUrl' => $avatarUrl]);
+    header('Content-Type: application/json');
+    echo json_encode([
+        'success' => true,
+        'avatarUrl' => $avatarUrl,
+        'fileName' => $filename
+    ]);
 }
 
 /**
@@ -118,6 +147,8 @@ function updateProfile($data, $files = []) {
     $major = $data['major'] ?? null;
     $year = $data['year'] ?? null;
     $campus = $data['campus'] ?? null;
+    $phone = $data['phone'] ?? null;
+    $location = $data['location'] ?? null;
     $displayName = $data['displayName'] ?? null;
 
     $updates = [];
@@ -138,6 +169,14 @@ function updateProfile($data, $files = []) {
     if ($campus !== null) {
         $updates[] = "campus = :campus";
         $params[':campus'] = $campus;
+    }
+    if ($phone !== null) {
+        $updates[] = "phone = :phone";
+        $params[':phone'] = $phone;
+    }
+    if ($location !== null) {
+        $updates[] = "location = :location";
+        $params[':location'] = $location;
     }
     if ($displayName !== null) {
         $updates[] = "display_name = :displayName";
@@ -166,8 +205,9 @@ function getUserProfile($userId) {
 
     $stmt = $pdo->prepare("
         SELECT 
-            u.id, u.email, u.display_name, u.avatar, u.bio, u.major, u.campus, 
-            u.reputation, u.role, u.is_online, u.last_seen, u.created_at,
+            u.id, u.email, u.display_name, u.avatar, u.bio, u.major, u.year, u.campus, 
+            u.phone, u.location, u.reputation, u.role, u.is_online, u.last_seen, u.created_at,
+            u.account_status, u.suspension_reason, u.suspended_at,
             (SELECT COUNT(*) FROM posts WHERE author_id = u.id) AS posts_count,
             (SELECT COUNT(*) FROM follows WHERE followed_id = u.id) AS followers_count,
             (SELECT COUNT(*) FROM follows WHERE follower_id = u.id) AS following_count
@@ -182,6 +222,14 @@ function getUserProfile($userId) {
         http_response_code(404);
         echo json_encode(['error' => 'User not found']);
         return;
+    }
+
+    // Check if user is suspended and remove avatar if so
+    if (($profile['account_status'] ?? 'active') === 'suspended') {
+        $profile['avatar'] = null;
+        $profile['suspended'] = true;
+        $profile['suspension_reason'] = $profile['suspension_reason'] ?? 'Account suspended';
+        $profile['suspended_at'] = $profile['suspended_at'];
     }
 
     // Check if current user follows this user

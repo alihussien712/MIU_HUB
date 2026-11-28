@@ -14,6 +14,26 @@ function json_response($data, $code = 200) {
 }
 
 /**
+ * Check if user account is suspended
+ */
+function checkAccountStatus($user) {
+    if (!$user) {
+        return null;
+    }
+    
+    $accountStatus = $user['account_status'] ?? 'active';
+    if ($accountStatus === 'suspended') {
+        return [
+            'suspended' => true,
+            'reason' => $user['suspension_reason'] ?? 'Your account has been suspended',
+            'suspendedAt' => $user['suspended_at'] ?? null
+        ];
+    }
+    
+    return null;
+}
+
+/**
  * Login with JWT tokens
  */
 function loginJwt($data) {
@@ -25,12 +45,24 @@ function loginJwt($data) {
         json_response(['error' => 'Email and password required'], 400);
     }
 
+    if (!str_ends_with($email, '@miuegypt.edu.eg')) {
+        json_response(['error' => 'Only @miuegypt.edu.eg email addresses are allowed'], 400);
+    }
+
     $stmt = $pdo->prepare("SELECT * FROM users WHERE email = :email LIMIT 1");
     $stmt->execute([':email' => $email]);
     $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if (!$user || !password_verify($password, $user['password_hash'])) {
         json_response(['error' => 'Invalid credentials'], 401);
+    }
+
+    $suspensionStatus = checkAccountStatus($user);
+    if ($suspensionStatus) {
+        json_response([
+            'error' => 'Account suspended',
+            'suspension' => $suspensionStatus
+        ], 403);
     }
 
     // ✅ Generate JWT tokens
@@ -45,7 +77,7 @@ function loginJwt($data) {
     ");
     $stmt->execute([':uid' => $user['id'], ':token' => $refreshToken, ':exp' => $expires]);
 
-    // ✅ Update user’s online status (optional, matches miu_hub.sql)
+    // ✅ Update user's online status (optional, matches miu_hub.sql)
     try {
         $pdo->prepare("UPDATE users SET is_online = 1, last_seen = NOW() WHERE id = :id")
             ->execute([':id' => $user['id']]);
@@ -152,8 +184,61 @@ function getUserFromJwt() {
 }
 
 /**
- * Check admin role
+ * Send real-time admin notification
+ */
+function sendAdminNotification($action, $userId, $adminId, $data = []) {
+    $notificationData = [
+        'action' => $action,
+        'userId' => $userId,
+        'adminId' => $adminId,
+        'data' => $data
+    ];
+    
+    $ch = curl_init('http://localhost:3001/admin-notify');
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($notificationData));
+    curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 2); // Non-blocking with short timeout
+    
+    curl_exec($ch);
+    curl_close($ch);
+}
+
+/**
+ * Check admin role (superadmin or moderator)
  */
 function isAdmin($user) {
-    return isset($user['role']) && $user['role'] === 'admin';
+    return isset($user['role']) && in_array($user['role'], ['superadmin', 'moderator']);
+}
+
+/**
+ * Check if user is super admin
+ */
+function isSuperAdmin($user) {
+    return isset($user['role']) && $user['role'] === 'superadmin';
+}
+
+/**
+ * Check if user can be managed by current admin
+ */
+function canManageUser($admin, $targetUser) {
+    // Cannot act on superadmin - no one can manage superadmins except themselves (and even then, not through admin panel)
+    if ($targetUser['role'] === 'superadmin') {
+        return false;
+    }
+    
+    // Cannot act on yourself
+    if ($admin['id'] == $targetUser['id']) {
+        return false;
+    }
+    
+    return true;
+}
+
+/**
+ * Check if admin can change roles
+ */
+function canChangeRoles($admin) {
+    return isSuperAdmin($admin);
 }

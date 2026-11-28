@@ -47,6 +47,8 @@ function init_db(PDO $pdo)
             major TEXT,
             year TEXT,
             campus TEXT,
+            phone TEXT,
+            location TEXT,
             role VARCHAR(50) DEFAULT 'user',
             reputation INT DEFAULT 0,
             last_seen TIMESTAMP NULL DEFAULT NULL,
@@ -237,6 +239,23 @@ function init_db(PDO $pdo)
             FOREIGN KEY (user_a) REFERENCES users(id) ON DELETE CASCADE,
             FOREIGN KEY (user_b) REFERENCES users(id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS admin_shared_events (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            title VARCHAR(255) NOT NULL,
+            description TEXT,
+            event_date BIGINT NOT NULL,
+            location VARCHAR(255),
+            icon VARCHAR(50),
+            created_by INT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            expires_at TIMESTAMP NULL,
+            is_expired TINYINT(1) DEFAULT 0,
+            FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE,
+            INDEX idx_event_date (event_date),
+            INDEX idx_expires_at (expires_at),
+            INDEX idx_is_expired (is_expired)
+        );
     ");
 
     // -------------------------------------------------------------------------
@@ -257,6 +276,12 @@ function init_db(PDO $pdo)
         }
         if (!in_array('is_online', $colNames)) {
             $pdo->exec("ALTER TABLE users ADD COLUMN is_online TINYINT(1) DEFAULT 0");
+        }
+        if (!in_array('phone', $colNames)) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN phone TEXT DEFAULT NULL");
+        }
+        if (!in_array('location', $colNames)) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN location TEXT DEFAULT NULL");
         }
 
         $msgCols = $pdo->query("SHOW COLUMNS FROM messages")->fetchAll(PDO::FETCH_ASSOC);
@@ -283,5 +308,11 @@ function init_db(PDO $pdo)
     }
 }
 
-// Run init
-init_db($pdo);
+// Only run init_db once - check for a marker file
+$initMarkerFile = __DIR__ . '/../data/.db_initialized';
+if (!file_exists($initMarkerFile)) {
+    init_db($pdo);
+    // Create marker file
+    @mkdir(dirname($initMarkerFile), 0755, true);
+    @file_put_contents($initMarkerFile, date('Y-m-d H:i:s'));
+}

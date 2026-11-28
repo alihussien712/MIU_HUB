@@ -61,10 +61,6 @@ export function getAuthToken() {
   const valid =
     token && token !== 'undefined' && token !== 'null' && token.length > 10;
 
-  console.log(
-    'getAuthToken called, returning:',
-    valid ? token.substring(0, 20) + '...' : 'null'
-  );
 
   return valid ? token : null;
 }
@@ -78,52 +74,73 @@ export function setAuthToken(token) {
     return;
   }
   
-  // Set in localStorage
   localStorage.setItem('miu_token', token);
-  
-  // Also set in axios headers for immediate use
   client.defaults.headers.common.Authorization = `Bearer ${token}`;
-  
-  console.log('✅ Auth token set successfully');
 }
 
-// Add this new function to clear auth completely
 export function clearAuth() {
   localStorage.removeItem('miu_token');
   localStorage.removeItem('miu_user');
   delete client.defaults.headers.common.Authorization;
-  console.log('🔑 Auth cleared');
+	}
+
+// Token refresh utility
+export async function refreshAccessToken() {
+  const refreshToken = localStorage.getItem('miu_refresh_token');
+  if (!refreshToken) {
+    throw new Error('No refresh token available');
+  }
+
+  try {
+    const response = await client.post('/auth/refresh', { refreshToken });
+    const { accessToken } = response.data;
+    
+    // Update the stored access token
+    setAuthToken(accessToken);
+    return accessToken;
+  } catch (error) {
+    console.error('Token refresh failed:', error);
+    // Clear auth data on refresh failure
+    clearAuth();
+    throw error;
+  }
 }
 
-// Update the request interceptor to be more robust
-client.interceptors.request.use((config) => {
-  const token = getAuthToken();
+// Check if token is expired
+export function isTokenExpired(token) {
+  if (!token) return true;
   
-  // Only add Authorization header if we have a valid token
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  } else {
-    // Ensure no invalid token is sent
-    delete config.headers.Authorization;
-  }
-
-  // Existing user email logic
   try {
-    const userStr = localStorage.getItem('miu_user');
-    if (userStr && userStr !== 'undefined' && userStr !== 'null') {
-      const user = JSON.parse(userStr);
-      if (user?.email) {
-        config.headers['X-User-Email'] = user.email;
-      }
-    }
-  } catch (e) {
-    console.warn('⚠️ Could not parse miu_user for headers:', e);
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    
+    const payload = JSON.parse(atob(parts[1].replace(/[-_]/g, (match) => 
+      match === '-' ? '+' : '/'
+    )));
+    
+    const currentTime = Math.floor(Date.now() / 1000);
+    return payload.exp < currentTime;
+  } catch (error) {
+    console.error('Error checking token expiration:', error);
+    return true;
   }
+}
 
-  return config;
-}, (error) => {
-  return Promise.reject(error);
-});
+// Get valid token (refresh if needed)
+export async function getValidToken() {
+  let token = getAuthToken();
+  
+  if (!token || isTokenExpired(token)) {
+    try {
+      token = await refreshAccessToken();
+    } catch (error) {
+      console.error('Failed to refresh token:', error);
+      return null;
+    }
+  }
+  
+  return token;
+}
 
 // Add response interceptor to handle 401 Unauthorized
 client.interceptors.response.use(
