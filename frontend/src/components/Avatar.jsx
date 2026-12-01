@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { getFullImageUrl } from '../utils/helpers';
 
 const Avatar = ({ user, size = 'md', className = '' }) => {
@@ -30,13 +31,20 @@ const Avatar = ({ user, size = 'md', className = '' }) => {
   const avatarUrl = getAvatarUrl();
   const initials = getInitials(user?.name || user?.displayName, user?.email);
 
+  // If the image cannot be loaded (404, wrong host...), fall back to initials instead of a broken icon.
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [avatarUrl]);
+
   return (
     <div className={`relative flex-shrink-0 ${sizeClasses[size]} ${className}`}>
-      {avatarUrl ? (
+      {avatarUrl && !failed ? (
         <img
           src={avatarUrl}
           alt={`${user?.name || 'User'} avatar`}
           className="w-full h-full rounded-full object-cover"
+          onError={() => setFailed(true)}
         />
       ) : (
         <div className="w-full h-full rounded-full bg-gradient-to-br from-primary-red to-rose-500 flex items-center justify-center text-white font-semibold">

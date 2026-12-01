@@ -1,43 +1,36 @@
 import { io } from 'socket.io-client';
-import useAuthStore from '../store/authStore';
+import { getValidToken } from '../api/api';
 
 let socket = null;
-let listeners = new Map();
+const listeners = new Map();
+
+const REALTIME_URL = import.meta.env.VITE_REALTIME_URL || 'http://localhost:3000';
+
+function emitToListeners(event, payload) {
+  (listeners.get(event) || []).forEach((cb) => cb(payload));
+}
 
 function createSocket() {
   if (socket) return socket;
-  const auth = useAuthStore.getState();
-  const url = (window.__MIU_REALTIME_URL__ || 'http://localhost:3000');
-  socket = io(url, { transports: ['websocket'], reconnectionAttempts: 5, reconnectionDelay: 1000 });
 
-  socket.on('connect', () => {
-    const user = auth.user;
-    if (user && user.id) {
-      socket.emit('register', { userId: user.id });
-    }
+  socket = io(REALTIME_URL, {
+    transports: ['websocket'],
+    reconnectionAttempts: Infinity, // never give up: the realtime service may restart
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 10000,
+    // Evaluated on every (re)connect so an expired access token is refreshed first.
+    // The server derives the user identity from this token, never from client-sent ids.
+    auth: (cb) => {
+      getValidToken().then((token) => cb({ token: token || '' })).catch(() => cb({ token: '' }));
+    },
   });
 
-  socket.on('disconnect', () => {
-    // no-op
-  });
-
-  socket.on('message', (msg) => {
-    const cbs = listeners.get('message') || [];
-    cbs.forEach(cb => cb(msg));
-  });
-
-  socket.on('presence:update', (data) => {
-    const cbs = listeners.get('presence:update') || [];
-    cbs.forEach(cb => cb(data));
-  });
-
-  socket.on('repost', (data) => {
-    const cbs = listeners.get('repost') || [];
-    cbs.forEach(cb => cb(data));
+  ['message', 'presence:update', 'repost'].forEach((event) => {
+    socket.on(event, (data) => emitToListeners(event, data));
   });
 
   socket.on('connect_error', (err) => {
-    console.warn('Realtime connect error', err.message || err);
+    if (import.meta.env.DEV) console.warn('Realtime connect error:', err.message || err);
   });
 
   return socket;
@@ -51,8 +44,7 @@ export function on(event, cb) {
 
 export function off(event, cb) {
   if (!listeners.has(event)) return;
-  const arr = listeners.get(event).filter(f => f !== cb);
-  listeners.set(event, arr);
+  listeners.set(event, listeners.get(event).filter((f) => f !== cb));
 }
 
 export function connect() {

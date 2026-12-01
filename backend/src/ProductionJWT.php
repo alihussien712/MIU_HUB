@@ -1,79 +1,64 @@
 <?php
 namespace MiuHub;
 
+require_once __DIR__ . '/env.php';
 require_once __DIR__ . '/db.php';
 
 class ProductionJWT {
-    private static $secret_key = 'MIU_HUB_PRODUCTION_SECRET_2024_CHANGE_THIS_IN_PRODUCTION';
+
+    /** Signing secret comes from backend/.env (JWT_SECRET, >= 32 chars). Fails closed if missing. */
+    private static function secret(): string {
+        $s = (string) \env('JWT_SECRET', '');
+        if (strlen($s) < 32 || str_contains($s, 'your_jwt_secret')) {
+            error_log('JWT_SECRET is missing, too short or still the placeholder value');
+            \config_error('Server misconfigured', 'JWT_SECRET in backend/.env is missing, shorter than 32 chars, or still the placeholder. Run: php backend/setup-env.php');
+        }
+        return $s;
+    }
+
+    private static function b64urlEncode(string $raw): string {
+        return rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+    }
+
+    private static function b64urlDecode(string $b64): string {
+        $pad = (4 - strlen($b64) % 4) % 4;
+        $out = base64_decode(strtr($b64, '-_', '+/') . str_repeat('=', $pad), true);
+        return $out === false ? '' : $out;
+    }
 
     /* ---------------- Encode / Decode helpers ---------------- */
     public static function encode($payload, $key = null) {
-        $key = $key ?: self::$secret_key;
-        $header = json_encode(['typ' => 'JWT', 'alg' => 'HS256']);
-        $payload = json_encode($payload);
-
-        $base64Header  = str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($header));
-        $base64Payload = str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($payload));
-        $signature     = hash_hmac('sha256', $base64Header . "." . $base64Payload, $key, true);
-        $base64Signature = str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($signature));
-
-        return $base64Header . "." . $base64Payload . "." . $base64Signature;
+        $key = $key ?: self::secret();
+        $h = self::b64urlEncode(json_encode(['typ' => 'JWT', 'alg' => 'HS256']));
+        $p = self::b64urlEncode(json_encode($payload));
+        $sig = self::b64urlEncode(hash_hmac('sha256', "$h.$p", $key, true));
+        return "$h.$p.$sig";
     }
 
+    /** Verifies alg, signature (constant time) and a mandatory expiry. Returns payload array or null. */
     public static function decode($jwt, $key = null) {
-        $key = $key ?: self::$secret_key;
+        if (!is_string($jwt) || $jwt === '') return null;
         $parts = explode('.', $jwt);
         if (count($parts) !== 3) return null;
-
         [$h, $p, $s] = $parts;
-        $header  = base64_decode(strtr($h, '-_', '+/'));
-        $payload = base64_decode(strtr($p, '-_', '+/'));
-        $sigProv = $s;
 
-        $base64Header  = str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($header));
-        $base64Payload = str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($payload));
-        $sigCheck = hash_hmac('sha256', $base64Header . "." . $base64Payload, $key, true);
-        $base64Sig = str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($sigCheck));
+        $header = json_decode(self::b64urlDecode($h), true);
+        if (!is_array($header) || ($header['alg'] ?? null) !== 'HS256') return null;
 
-        if (!hash_equals($base64Sig, $sigProv)) return null;
+        $key = $key ?: self::secret();
+        $expected = self::b64urlEncode(hash_hmac('sha256', "$h.$p", $key, true));
+        if (!hash_equals($expected, $s)) return null;
 
-        $decoded = json_decode($payload, true);
-        if (isset($decoded['exp']) && $decoded['exp'] < time()) return null;
-        return $decoded;
-    }
-
-    /**
-     * Lenient decode used only for realtime/SSE endpoints.
-     *
-     * This ignores the HMAC signature and only validates structure + expiry.
-     * It exists to keep realtime streams working even if there is a subtle
-     * mismatch in secrets or encoding between environments.
-     *
-     * NOTE: Do not use this for login/refresh/admin flows.
-     */
-    public static function decodeWithoutVerification($jwt) {
-        $parts = explode('.', $jwt);
-        if (count($parts) !== 3) return null;
-
-        // Decode payload (middle part) as base64url
-        $payload = base64_decode(strtr($parts[1], '-_', '+/'));
-        if ($payload === false) return null;
-
-        $decoded = json_decode($payload, true);
-        if (!is_array($decoded)) return null;
-
-        if (isset($decoded['exp']) && $decoded['exp'] < time()) {
-            return null;
-        }
-
-        return $decoded;
+        $payload = json_decode(self::b64urlDecode($p), true);
+        if (!is_array($payload) || !isset($payload['exp']) || $payload['exp'] < time()) return null;
+        return $payload;
     }
 
     /* ---------------- Token generators ---------------- */
     public static function generateAccessToken($uid, $email, $role) {
         return self::encode([
             'iat' => time(),
-            'exp' => time() + 3600,
+            'exp' => time() + (int) \env('JWT_EXPIRE', 3600),
             'uid' => $uid,
             'email' => $email,
             'role' => $role,
@@ -84,7 +69,7 @@ class ProductionJWT {
     public static function generateRefreshToken($uid) {
         return self::encode([
             'iat' => time(),
-            'exp' => time() + 2592000,
+            'exp' => time() + (int) \env('REFRESH_TOKEN_EXPIRE', 2592000),
             'uid' => $uid,
             'type' => 'refresh',
             'jti' => bin2hex(random_bytes(16))
@@ -133,7 +118,15 @@ class ProductionJWT {
             return null;
         }
 
-        $token = trim(str_replace('Bearer ', '', $authHeader));
+        return self::userFromToken(trim(substr(trim($authHeader), 7)));
+    }
+
+    /**
+     * Resolve a user from a raw ACCESS token (Authorization header or SSE ?token=).
+     * Always signature-verified; also enforces suspension rules.
+     */
+    public static function userFromToken($token) {
+        global $pdo;
         $decoded = self::decode($token);
         if (!$decoded || ($decoded['type'] ?? '') !== 'access') {
             return null;

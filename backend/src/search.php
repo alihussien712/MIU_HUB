@@ -50,7 +50,14 @@ function searchUsers($query = '') {
     }
 
     // Always select these core columns
-    $select = ['id', 'display_name', 'email', 'role', 'account_status', 'suspension_reason', 'suspended_at'];
+    // account_status stays visible to everyone (the UI disables friend requests to suspended users).
+    $select = ['id', 'display_name', 'email', 'account_status'];
+
+    // Reason / date / role are moderation data: admins and moderators only.
+    $viewer = getUserFromJwt();
+    if ($viewer && isAdmin($viewer)) {
+        array_push($select, 'role', 'suspension_reason', 'suspended_at');
+    }
 
     // Append optional columns only if present in schema
     foreach ($optionalCols as $col) {

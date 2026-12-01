@@ -53,9 +53,14 @@ export const useFeedback = () => {
         toast.dismiss(toastId);
       }
       
-      const errorMessage = error || (err.response?.data?.message || 'An error occurred');
+      // `error` may be a static message or a callback that derives a message
+      // from the failed request. Passing the callback itself to react-hot-toast
+      // makes React try to render a function and triggers a runtime warning.
+      const errorMessage = typeof error === 'function'
+        ? error(err)
+        : error || (err.response?.data?.message || 'An error occurred');
       
-      toast.error(errorMessage, {
+      toast.error(typeof errorMessage === 'string' ? errorMessage : 'An error occurred', {
         style: {
           background: '#0D0D0D',
           color: '#FFFFFF',
