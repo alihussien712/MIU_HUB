@@ -9,18 +9,7 @@ use MiuHub\ProductionJWT;
  * Send real-time repost notification to WebSocket server
  */
 function sendRepostNotification($repostData) {
-    $realtimeUrl = 'http://localhost:3000/repost-notify';
-    
-    $ch = curl_init();
-    curl_setopt($ch, CURLOPT_URL, $realtimeUrl);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode(['repost' => $repostData]));
-    curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 2); // Fast timeout to not block API response
-    
-    curl_exec($ch);
-    curl_close($ch);
+    realtime_post('/repost-notify', ['repost' => $repostData]);
 }
 
 /**
@@ -371,7 +360,7 @@ function getRepostUsers($originalPostId) {
     
     try {
         $stmt = $pdo->prepare("
-            SELECT u.id, u.display_name, u.email, r.created_at
+            SELECT u.id, u.display_name, r.created_at
             FROM reposts r
             INNER JOIN users u ON r.reposted_by_user_id = u.id
             WHERE r.original_post_id = :original_id

@@ -192,18 +192,8 @@ class FriendService {
 
 // Helper: resolve current user (same approach as messages/profile)
 function friends_current_user() {
-    $user = getUserFromJwt();
-    if ($user) return $user;
-    $headers = function_exists('getallheaders') ? getallheaders() : [];
-    $userEmail = $headers['X-User-Email'] ?? $_SERVER['HTTP_X_USER_EMAIL'] ?? null;
-    global $pdo;
-    if ($userEmail) {
-        $stmt = $pdo->prepare("SELECT * FROM users WHERE email = ? LIMIT 1");
-        $stmt->execute([$userEmail]);
-        $foundUser = $stmt->fetch(PDO::FETCH_ASSOC);
-        if ($foundUser) return $foundUser;
-    }
-    return null;
+    // Verified JWT only (the old X-User-Email fallback allowed impersonation).
+    return getUserFromJwt();
 }
 
 function friend_json_response($data, $code = 200) {

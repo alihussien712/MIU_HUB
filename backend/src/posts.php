@@ -7,7 +7,11 @@ require_once __DIR__ . '/db.php';
  */
 function enrichPostsWithRepostData(&$posts, $profileUserId = null) {
     global $pdo;
-    
+
+    // Emails are PII: only moderators/admins may see them in feed payloads.
+    $viewer = function_exists('getUserFromJwt') ? getUserFromJwt() : null;
+    $canSeeEmail = $viewer && isAdmin($viewer);
+
     foreach ($posts as &$post) {
         $post['images'] = $post['images'] ? json_decode($post['images'], true) : [];
         
@@ -23,7 +27,7 @@ function enrichPostsWithRepostData(&$posts, $profileUserId = null) {
         
         if ($authorInfo) {
             $post['author_name'] = $authorInfo['display_name'];
-            $post['author_email'] = $authorInfo['email'];
+            $post['author_email'] = $canSeeEmail ? $authorInfo['email'] : null;
             // Remove avatar for suspended users
             if (($authorInfo['account_status'] ?? 'active') === 'suspended') {
                 $post['author_avatar'] = null;

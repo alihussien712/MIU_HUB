@@ -1,15 +1,21 @@
 <?php
 // backend/src/db.php – MySQL version (matches miu_hub.sql exactly)
 
-// Database configuration
-$dbHost = 'localhost';        // or '127.0.0.1'
-$dbPort = '3307';   
-$dbName = 'miu_hub';          // the name of the imported database
-$dbUser = 'root';             // default XAMPP user
-$dbPass = '';                 // default empty password
-$dbCharset = 'utf8mb4';
+require_once __DIR__ . '/env.php';
 
-// MySQL connection with port
+// Database configuration comes from backend/.env (see .env.example) - never hardcode credentials.
+$dbHost = env('DB_HOST', '127.0.0.1');
+$dbPort = env('DB_PORT', '3306');
+$dbName = env('DB_NAME', 'miu_hub');
+$dbUser = env('DB_USER');
+$dbPass = env('DB_PASS', '');
+$dbCharset = env('DB_CHARSET', 'utf8mb4');
+
+if (!$dbUser) {
+    error_log('DB_USER is not set. Create backend/.env (php backend/setup-env.php).');
+    config_error('Server misconfigured', 'DB_USER is not set. Create backend/.env: run "php backend/setup-env.php --db-user=root --db-port=3306" or copy .env.example to .env.');
+}
+
 $dsn = "mysql:host=$dbHost;port=$dbPort;dbname=$dbName;charset=$dbCharset";
 
 $options = [
@@ -23,10 +29,9 @@ try {
     $pdo = new PDO($dsn, $dbUser, $dbPass, $options);
     // Set timezone for this connection
     $pdo->exec("SET time_zone = '+03:00'");
-    // Set default timezone for PHP
 } catch (PDOException $e) {
     error_log("Database connection failed: " . $e->getMessage());
-    die("Connection failed. Please check the database configuration.");
+    config_error('Service unavailable', 'Database connection failed: ' . $e->getMessage() . ' (check DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASS in backend/.env, and that MySQL is running)');
 }
 date_default_timezone_set('Africa/Cairo');
 // -----------------------------------------------------------------------------

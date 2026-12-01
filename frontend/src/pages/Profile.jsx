@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import axios from '../api/api';
+import { getFullImageUrl as resolveImageUrl } from '../utils/helpers';
 import { useToast } from '../components/Toast/Toast';
 import {
   FiClock,
@@ -184,12 +185,8 @@ const formatPostDate = (timestamp) => {
  * @param {string} imagePath - Relative or absolute image path
  * @returns {string} Full URL to the image
  */
-const getFullImageUrl = (imagePath) => {
-  if (!imagePath || imagePath.startsWith('http') || imagePath.startsWith('blob:')) {
-    return imagePath;
-  }
-  return `http://localhost:8000/${imagePath.replace(/^[\/\\]+/, '')}`;
-};
+// One shared resolver (utils/helpers.js, base URL from VITE_FILES_URL) - never hardcode a host here.
+const getFullImageUrl = (imagePath) => resolveImageUrl(imagePath);
 
 const getPostIdentifier = (post) => post?.id ?? post?._id ?? post?.post_id;
 

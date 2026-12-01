@@ -3,8 +3,16 @@
 declare(strict_types=1);
 
 // Set CORS headers
-header("Access-Control-Allow-Origin: *");
+require_once __DIR__ . '/../src/env.php';
+
+// CORS: allowlist from CORS_ORIGINS (see .env.example); in development any localhost/LAN origin is accepted.
+$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+if (cors_origin_allowed($origin)) {
+    header("Access-Control-Allow-Origin: $origin");
+    header("Vary: Origin");
+}
 header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
+// X-User-Email is accepted here ONLY so stale/cached frontends don't fail the preflight; the server ignores it.
 header("Access-Control-Allow-Headers: Origin, X-Requested-With, Content-Type, Accept, Authorization, X-User-Email");
 header("Access-Control-Max-Age: 86400");
 
@@ -142,7 +150,7 @@ if ($path === '/auth/register' && $method === 'POST') {
     $hash = password_hash($password, PASSWORD_BCRYPT);
     $stmt = $pdo->prepare("INSERT INTO users (email, display_name, password_hash, avatar, created_at) VALUES (:email, :name, :hash, :avatar, NOW())");
     $stmt->execute([':email' => $email, ':name' => $displayName, ':hash' => $hash, ':avatar' => 'default_avatar.jpg']);
-    $id = $pdo->lastInsertId();
+    $id = (int) $pdo->lastInsertId(); // lastInsertId() is a string; clients compare ids strictly
 
     // Auto-login after registration
     $accessToken = \MiuHub\ProductionJWT::generateAccessToken($id, $email, 'user');
@@ -325,6 +333,13 @@ if ($pathParts[0] === 'reports') {
     if ($method === 'POST') { createReport(getBody()); exit; }
     if ($method === 'PUT' && count($pathParts) === 2) { updateReportStatus((int)$pathParts[1], getBody()); exit; }
     if ($method === 'GET' && count($pathParts) === 3 && $pathParts[2] === 'post-details') { 
+        // Moderation data (author email, report reasons): admins/moderators only.
+        $detailsViewer = getUserFromJwt();
+        if (!$detailsViewer || !isAdmin($detailsViewer)) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Admin access required']);
+            exit;
+        }
         $postId = (int)$pathParts[1];
         if ($postId <= 0) {
             echo json_encode(['success' => false, 'error' => 'Invalid post ID']);
@@ -358,27 +373,32 @@ if ($pathParts[0] === 'posts' && count($pathParts) >= 3 && $pathParts[2] === 'lo
 // HELP & SUPPORT CLICKS ROUTES
 // ============================================================================
 if ($pathParts[0] === 'help-support') {
-    if ($method === 'POST') { 
+    // Identity always comes from the verified JWT - never from the request body or headers.
+    $authUser = getUserFromJwt();
+    if (!$authUser) {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Authentication required']);
+        exit;
+    }
+    $uid = (int) $authUser['id'];
+
+    if ($method === 'POST' && count($pathParts) === 1) {
         $body = getBody();
-        $result = addSupportClick($body['post_id'], $body['user_id']); 
-        echo json_encode($result);
-        exit; 
+        echo json_encode(addSupportClick((int) ($body['post_id'] ?? 0), $uid));
+        exit;
     }
-    if ($method === 'GET' && count($pathParts) === 2) { 
-        $result = getSupportClicks((int)$pathParts[1]); 
-        echo json_encode($result);
-        exit; 
+    if ($method === 'GET' && count($pathParts) === 2) {
+        echo json_encode(getSupportClicks((int) $pathParts[1]));
+        exit;
     }
-    if ($method === 'GET' && count($pathParts) === 3 && $pathParts[2] === 'status') { 
-        $result = checkUserSupportStatus((int)$pathParts[1], $_SERVER['HTTP_X_USER_ID'] ?? 0); 
-        echo json_encode($result);
-        exit; 
+    if ($method === 'GET' && count($pathParts) === 3 && $pathParts[2] === 'status') {
+        echo json_encode(checkUserSupportStatus((int) $pathParts[1], $uid));
+        exit;
     }
-    if ($method === 'DELETE' && count($pathParts) === 2) { 
-        $body = getBody();
-        $result = removeSupportClick($body['post_id'], $body['user_id']); 
-        echo json_encode($result);
-        exit; 
+    if ($method === 'DELETE' && (count($pathParts) === 1 || count($pathParts) === 2)) {
+        $postId = count($pathParts) === 2 ? (int) $pathParts[1] : (int) (getBody()['post_id'] ?? 0);
+        echo json_encode(removeSupportClick($postId, $uid));
+        exit;
     }
 }
 
@@ -425,6 +445,12 @@ if ($pathParts[0] === 'online-users' && $method === 'GET') {
 
 	if ($pathParts[0] === 'search') {
 	    header('Content-Type: application/json');
+	    // Searching users/posts requires a logged-in user (prevents anonymous scraping of the user directory).
+	    if (!getUserFromJwt()) {
+	        http_response_code(401);
+	        echo json_encode(['error' => 'Authentication required']);
+	        exit;
+	    }
 	    $query = trim($_GET['q'] ?? '');
 
 	    try {

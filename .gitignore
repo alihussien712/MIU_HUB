@@ -23,3 +23,22 @@ Thumbs.db
 *.cache
 *.tmp
 
+
+# --- Phase 0 additions ---
+# Secrets / env (all levels)
+.env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Dependencies (including the realtime service!)
+node_modules/
+backend/realtime/node_modules/
+backend/composer.phar
+
+# User-generated content & runtime state
+backend/public/uploads/
+backend/data/.db_initialized
+backend/logs/

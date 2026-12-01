@@ -187,7 +187,7 @@ export default function Login({ onLogin }) {
         });
       }
 
-      const { user, token } = res.data;
+      const { user, token, refreshToken } = res.data;
       if (!token || typeof token !== 'string' || token === 'undefined' || token === 'null') {
         throw new Error('Authentication failed: Invalid token received from server');
       }
@@ -199,6 +199,7 @@ export default function Login({ onLogin }) {
 
       localStorage.setItem('miu_user', JSON.stringify(user));
       localStorage.setItem('miu_token', token);
+      if (refreshToken) localStorage.setItem('miu_refresh_token', refreshToken);
       setAuthToken(token);
       onLogin(user, token);
       return { user, token };

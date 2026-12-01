@@ -1,6 +1,7 @@
 <?php
 // Authentication with JWT tokens (no email functionality)
 global $pdo;
+require_once __DIR__ . '/env.php';
 require_once __DIR__ . '/ProductionJWT.php';
 require_once __DIR__ . '/db.php';
 
@@ -194,15 +195,7 @@ function sendAdminNotification($action, $userId, $adminId, $data = []) {
         'data' => $data
     ];
     
-    $ch = curl_init('http://localhost:3001/admin-notify');
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($notificationData));
-    curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 2); // Non-blocking with short timeout
-    
-    curl_exec($ch);
-    curl_close($ch);
+    realtime_post('/admin-notify', $notificationData);
 }
 
 /**

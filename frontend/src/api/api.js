@@ -16,7 +16,7 @@ const client = axios.create({
 });
 
 // -----------------------------------------------------------------------------
-// Attach JWT + email headers automatically on every request
+// Attach the JWT automatically on every request (identity is derived from the token only)
 // -----------------------------------------------------------------------------
 client.interceptors.request.use((config) => {
   const token = getAuthToken();
@@ -26,19 +26,6 @@ client.interceptors.request.use((config) => {
   } else {
     // Prevent sending invalid token strings
     localStorage.removeItem('miu_token');
-  }
-
-  // Also send the current user email for backend identification
-  try {
-    const userStr = localStorage.getItem('miu_user');
-    if (userStr && userStr !== 'undefined' && userStr !== 'null') {
-      const user = JSON.parse(userStr);
-      if (user && user.email) {
-        config.headers['X-User-Email'] = user.email;
-      }
-    }
-  } catch (e) {
-    console.warn('⚠️ Could not parse miu_user for headers:', e);
   }
 
   return config;
@@ -80,6 +67,7 @@ export function setAuthToken(token) {
 
 export function clearAuth() {
   localStorage.removeItem('miu_token');
+  localStorage.removeItem('miu_refresh_token');
   localStorage.removeItem('miu_user');
   delete client.defaults.headers.common.Authorization;
 	}

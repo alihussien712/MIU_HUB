@@ -73,6 +73,10 @@ export default function Messages({ onViewPost }) {
   }, [peer, thread]);
 
   const me = JSON.parse(localStorage.getItem('miu_user') || 'null');
+  // Compare ids as NUMBERS everywhere: an account that has just registered stores its id as a string,
+  // and strict equality against the numeric ids from the API made every message look 'received'.
+  const meId = Number(me?.id ?? currentUser?.id);
+  const isMine = (m) => Number(m.from_user) === meId;
 
   const handleProfileClick = (userId) => {
     if (!userId || !onViewPost) return;
@@ -132,8 +136,8 @@ export default function Messages({ onViewPost }) {
   function handleIncomingMessage(msg) {
     try {
       // msg fields: id, from_user, to_user, content, is_read, created_at
-      const meId = me?.id;
-      const otherId = msg.from_user === meId ? msg.to_user : msg.from_user;
+      const meId = Number(me?.id ?? currentUser?.id);
+      const otherId = Number(msg.from_user) === meId ? Number(msg.to_user) : Number(msg.from_user);
 
       // Update recents: move or update preview
       setRecents(prev => {
@@ -141,7 +145,7 @@ export default function Messages({ onViewPost }) {
         const updated = prev.filter(p => p.id !== otherId);
         const conv = existing ? { ...existing, content: msg.content, created_at: msg.created_at } : { id: otherId, name: msg.from_name || msg.to_name || 'User', content: msg.content, created_at: msg.created_at };
         // mark as unread if incoming
-        if (msg.to_user === meId) conv.hasUnread = true;
+        if (Number(msg.to_user) === meId) conv.hasUnread = true;
         return [conv, ...updated];
       });
 
@@ -184,10 +188,11 @@ export default function Messages({ onViewPost }) {
       // Enhanced conversation grouping with unread status
       const conversations = {};
       data.forEach(msg => {
-        const otherId = msg.from_user === me.id ? msg.to_user : msg.from_user;
-        const otherName = msg.from_user === me.id ? msg.to_name : msg.from_name;
+        // The server already says who the other person is (other_user_id); only fall back to our own computation.
+        const otherId = Number(msg.other_user_id ?? (Number(msg.from_user) === meId ? msg.to_user : msg.from_user));
+        const otherName = Number(msg.from_user) === meId ? msg.to_name : msg.from_name;
 
-        if (otherId && otherId !== me.id && otherName) {
+        if (otherId && otherId !== meId && otherName) {
           // If we haven't seen this conversation or this message is newer, update it
           if (!conversations[otherId] || msg.created_at > conversations[otherId].created_at) {
             conversations[otherId] = {
@@ -202,7 +207,7 @@ export default function Messages({ onViewPost }) {
             };
           }
           // Track unread status
-          if (msg.to_user === me.id && msg.is_read === 0) {
+          if (Number(msg.to_user) === meId && Number(msg.is_read) === 0) {
             conversations[otherId].hasUnread = true;
           }
         }
@@ -731,12 +736,12 @@ export default function Messages({ onViewPost }) {
                     {thread.map((m) => (
                       <div 
                         key={m.id} 
-                        className={`flex ${m.from_user === me?.id ? 'justify-end' : 'justify-start'} transition-all duration-200 transform hover:scale-[1.01]`}
+                        className={`flex ${isMine(m) ? 'justify-end' : 'justify-start'} transition-all duration-200 transform hover:scale-[1.01]`}
                         style={{ animation: 'fadeIn 0.3s ease-out' }}
                       >
                         <div 
                           className={`max-w-xs lg:max-w-md px-4 py-3 rounded-2xl transition-all duration-200 ${
-                            m.from_user === me?.id 
+                            isMine(m) 
                               ? 'bg-gradient-to-r from-primary-red to-rose-600 text-white rounded-br-sm shadow-md' 
                               : 'bg-white text-gray-800 rounded-bl-sm border border-gray-200/60 shadow-sm'
                           }`}
@@ -744,12 +749,12 @@ export default function Messages({ onViewPost }) {
                           <p className="text-sm leading-relaxed">{m.content}</p>
                           <div className="flex justify-end mt-1">
                             <span className={`text-xs flex items-center ${
-                              m.from_user === me?.id 
+                              isMine(m) 
                                 ? 'text-indigo-100' 
                                 : 'text-gray-400'
                             }`}>
                               {new Date(Number(m.created_at) * 1000).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
-                              {m.from_user === me?.id && (
+                              {isMine(m) && (
                                 <span className="ml-1 flex items-center">
                                   {m.is_read ? (
                                     <>

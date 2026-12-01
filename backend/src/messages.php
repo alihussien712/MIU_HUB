@@ -12,20 +12,8 @@ use MiuHub\ProductionJWT;
 function currentUser() {
     global $pdo;
     
-    $user = getUserFromJwt();
-    if ($user) return $user;
-
-    $headers = function_exists('getallheaders') ? getallheaders() : [];
-    $userEmail = $headers['X-User-Email'] ?? $_SERVER['HTTP_X_USER_EMAIL'] ?? null;
-
-    if ($userEmail) {
-        $stmt = $pdo->prepare("SELECT * FROM users WHERE email = ? LIMIT 1");
-        $stmt->execute([$userEmail]);
-        $foundUser = $stmt->fetch(PDO::FETCH_ASSOC);
-        if ($foundUser) return $foundUser;
-    }
-
-    return null;
+    // Identity comes ONLY from a verified JWT. (The old X-User-Email fallback allowed impersonation.)
+    return getUserFromJwt();
 }
 
 /**
@@ -176,26 +164,8 @@ function sendMessage($data) {
     $msgStmt->execute([':message_id' => $messageId]);
     $newMessage = $msgStmt->fetch(PDO::FETCH_ASSOC);
 
-    // Notify Node realtime server (best-effort, non-blocking)
-    try {
-        $notifyUrl = 'http://localhost:3000/notify';
-        $payload = json_encode(['message' => $newMessage]);
-        if (function_exists('curl_init')) {
-            $ch = curl_init($notifyUrl);
-            curl_setopt($ch, CURLOPT_POST, 1);
-            curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
-            curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_TIMEOUT_MS, 250);
-            curl_exec($ch);
-            curl_close($ch);
-        } else {
-            // fallback to non-blocking file_get_contents
-            $opts = ['http' => ['method' => 'POST', 'header' => "Content-Type: application/json\r\n", 'content' => $payload, 'timeout' => 0.25]];
-            $ctx = stream_context_create($opts);
-            @file_get_contents($notifyUrl, false, $ctx);
-        }
-    } catch (Throwable $e) { }
+    // Notify Node realtime server (best-effort, authenticated with shared secret)
+    realtime_post('/notify', ['message' => $newMessage]);
 
     header('Content-Type: application/json');
     echo json_encode(['success' => true, 'message_id' => $messageId]);
@@ -261,26 +231,9 @@ function getUnreadCount() {
 function streamMessages() {
     global $pdo;
 
+    // Verified access token (SSE cannot set headers, so it arrives as ?token=)
     $token = $_GET['token'] ?? null;
-    $user = null;
-
-    if ($token) {
-        try {
-            $decoded = ProductionJWT::decode($token);
-            if ($decoded && ($decoded['type'] ?? null) === 'access') {
-                $userId = $decoded['uid'] ?? $decoded['user_id'] ?? null;
-                if ($userId) {
-                    $stmt = $pdo->prepare("SELECT * FROM users WHERE id = ? LIMIT 1");
-                    $stmt->execute([$userId]);
-                    $user = $stmt->fetch(PDO::FETCH_ASSOC);
-                }
-            }
-        } catch (Exception $e) {
-            error_log("SSE Token decode error: " . $e->getMessage());
-        }
-    }
-
-    if (!$user) $user = currentUser();
+    $user = $token ? ProductionJWT::userFromToken($token) : currentUser();
 
     if (!$user) {
         http_response_code(401);
@@ -292,8 +245,6 @@ function streamMessages() {
     header('Content-Type: text/event-stream');
     header('Cache-Control: no-cache');
     header('Connection: keep-alive');
-    header('Access-Control-Allow-Origin: *');
-    header('Access-Control-Allow-Headers: Origin, X-Requested-With, Content-Type, Accept, Authorization, X-User-Email');
     @ob_end_flush();
     @ob_implicit_flush(1);
     ignore_user_abort(true);

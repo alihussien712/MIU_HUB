@@ -23,57 +23,9 @@ function publishEvent(string $type, array $payload, ?int $target_user_id = null)
 
 function streamEvents() {
     global $pdo;
-    // Get token from query param or header
+    // SSE cannot send headers, so the access token arrives as ?token=. Always signature-verified.
     $token = $_GET['token'] ?? null;
-    if (!$token) {
-        // try X-User-Email fallback
-        $user = getUserFromJwt();
-    } else {
-        $decoded = null;
-        try {
-            // First, try full verification (signature + exp)
-            $decoded = ProductionJWT::decode($token);
-            
-            // If that fails, fall back to a lenient decode that only checks
-            // payload structure + expiry. This is used only for SSE and keeps
-            // realtime working even if there is a subtle secret mismatch in
-            // some local/dev environments.
-            if (!$decoded) {
-                $decoded = ProductionJWT::decodeWithoutVerification($token);
-            }
-        } catch (Exception $e) {
-            // Log decode failure for debugging (do not expose token in responses)
-            $logPath = __DIR__ . '/../logs/realtime_debug.log';
-            $shortTok = substr($token, 0, 32);
-            $msg = sprintf("%s - JWT decode failed (token-prefix=%s): %s\n", date('c'), $shortTok, $e->getMessage());
-            // ensure logs directory exists
-            @mkdir(dirname($logPath), 0755, true);
-            @file_put_contents($logPath, $msg, FILE_APPEND | LOCK_EX);
-            
-            // Check if token is expired for better error message
-            $parts = explode('.', $token);
-            if (count($parts) === 3) {
-                $payload = json_decode(base64_decode(strtr($parts[1], '-_', '+/')), true);
-                if ($payload && isset($payload['exp']) && $payload['exp'] < time()) {
-                    error_log("JWT token expired - exp: {$payload['exp']}, current: " . time());
-                }
-            }
-            
-            $decoded = null;
-        }
-        if ($decoded && ($decoded['type'] ?? null) === 'access') {
-            $uid = $decoded['uid'] ?? $decoded['user_id'] ?? null;
-            if ($uid) {
-                $stmt = $pdo->prepare("SELECT * FROM users WHERE id = ? LIMIT 1");
-                $stmt->execute([$uid]);
-                $user = $stmt->fetch(PDO::FETCH_ASSOC);
-            } else {
-                $user = null;
-            }
-        } else {
-            $user = getUserFromJwt();
-        }
-    }
+    $user = $token ? ProductionJWT::userFromToken($token) : getUserFromJwt();
 
     if (!$user) {
         http_response_code(401);
@@ -86,8 +38,6 @@ function streamEvents() {
     header('Content-Type: text/event-stream');
     header('Cache-Control: no-cache');
     header('Connection: keep-alive');
-    header('Access-Control-Allow-Origin: *');
-    header('Access-Control-Allow-Headers: Origin, X-Requested-With, Content-Type, Accept, Authorization, X-User-Email');
     @ob_end_flush();
     @ob_implicit_flush(1);
     ignore_user_abort(false);
