@@ -2096,7 +2096,7 @@ export default function Profile({ user, setPage, targetUserId }) {
                           alt="Post"
                           loading="lazy"
                           className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
-                          onError={(e) => (e.target.src = 'https://via.placeholder.com/500x300?text=Image+Not+Available')}
+                          onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = `${import.meta.env.BASE_URL}image-unavailable.svg`; }}
                         />
                       </div>
                     ) : (
@@ -2124,7 +2124,7 @@ export default function Profile({ user, setPage, targetUserId }) {
                               alt={`Post image ${index + 1}`}
                               loading="lazy"
                               className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
-                              onError={(e) => (e.target.src = 'https://via.placeholder.com/300x300?text=Image+Not+Available')}
+                              onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = `${import.meta.env.BASE_URL}image-unavailable.svg`; }}
                             />
                             {index === 0 && post.images.length > 3 && (
                               <div className="absolute inset-0 bg-black/50 flex items-center justify-center">

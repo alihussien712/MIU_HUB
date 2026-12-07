@@ -80,10 +80,8 @@ function suspendUserFromReportReview($adminUser, $targetUserId, $encodedReason) 
 function createReport($data) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
 

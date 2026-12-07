@@ -30,10 +30,8 @@ function getComments($postId) {
 function createComment($data) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     
@@ -89,10 +87,8 @@ function createComment($data) {
 function deleteComment($commentId) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     

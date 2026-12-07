@@ -21,10 +21,8 @@ function sendRepostNotification($repostData) {
 function createRepost($originalPostId) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     
@@ -137,10 +135,8 @@ function createRepost($originalPostId) {
 function deleteRepost($originalPostId) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     
@@ -297,10 +293,14 @@ function getUserReposts($userId) {
                 p.*,
                 r.created_at as repost_created_at,
                 u.display_name as reposted_by_name,
-                u.id as reposted_by_id
+                u.id as reposted_by_id,
+                au.display_name as author_display_name,
+                au.avatar as author_avatar_raw,
+                au.account_status as author_account_status
             FROM posts p
             INNER JOIN reposts r ON p.id = r.original_post_id
             LEFT JOIN users u ON r.reposted_by_user_id = u.id
+            LEFT JOIN users au ON p.author_id = au.id
             WHERE r.reposted_by_user_id = :user_id
             ORDER BY r.created_at DESC
             LIMIT :limit OFFSET :offset
@@ -317,6 +317,10 @@ function getUserReposts($userId) {
         foreach ($reposts as &$repost) {
             $repost['images'] = $repost['images'] ? json_decode($repost['images'], true) : [];
             $repost['is_repost'] = true;
+            // Same author fields the home feed returns (the posts table only stores author_name)
+            $repost['author_name'] = $repost['author_display_name'] ?: ($repost['author_name'] ?: 'Unknown User');
+            $repost['author_avatar'] = (($repost['author_account_status'] ?? 'active') === 'suspended') ? null : $repost['author_avatar_raw'];
+            unset($repost['author_display_name'], $repost['author_avatar_raw'], $repost['author_account_status']);
             $repost['reposted_by_name'] = $repost['reposted_by_name'];
             $repost['reposted_by_id'] = $repost['reposted_by_id'];
             $repost['repost_created_at'] = $repost['repost_created_at'];

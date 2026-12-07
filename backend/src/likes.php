@@ -10,10 +10,8 @@ use MiuHub\ProductionJWT;
 function toggleLike($postId) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     

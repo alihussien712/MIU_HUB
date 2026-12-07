@@ -82,16 +82,8 @@ function getUpcomingEvents() {
 function createEvent($data) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_admin_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
-        return;
-    }
-
-    if (!isAdmin($user)) {
-        http_response_code(403);
-        echo json_encode(['error' => 'Admin access required']);
         return;
     }
 
@@ -141,16 +133,8 @@ function createEvent($data) {
 function createAdminEvent($data) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_admin_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
-        return;
-    }
-
-    if (!isAdmin($user)) {
-        http_response_code(403);
-        echo json_encode(['error' => 'Admin access required']);
         return;
     }
 
@@ -209,16 +193,8 @@ function createAdminEvent($data) {
 function getAdminEvents() {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_admin_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
-        return;
-    }
-
-    if (!isAdmin($user)) {
-        http_response_code(403);
-        echo json_encode(['error' => 'Admin access required']);
         return;
     }
 
@@ -271,16 +247,8 @@ function getAdminEvents() {
 function updateAdminEvent($eventId, $data) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_admin_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
-        return;
-    }
-
-    if (!isAdmin($user)) {
-        http_response_code(403);
-        echo json_encode(['error' => 'Admin access required']);
         return;
     }
 
@@ -337,16 +305,8 @@ function updateAdminEvent($eventId, $data) {
 function deleteAdminEvent($eventId) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_admin_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
-        return;
-    }
-
-    if (!isAdmin($user)) {
-        http_response_code(403);
-        echo json_encode(['error' => 'Admin access required']);
         return;
     }
 

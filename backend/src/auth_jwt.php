@@ -206,6 +206,37 @@ function isAdmin($user) {
 }
 
 /**
+ * Require a logged-in user. Sends 401 and returns null when there is none, so callers do:
+ *     $user = auth_require_user();
+ *     if (!$user) { return; }
+ */
+function auth_require_user() {
+    $user = getUserFromJwt();
+    if (!$user) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Unauthorized']);
+        return null;
+    }
+    return $user;
+}
+
+/**
+ * Require an admin / moderator. Sends 401 or 403 and returns null otherwise.
+ */
+function auth_require_admin_user() {
+    $user = auth_require_user();
+    if (!$user) {
+        return null;
+    }
+    if (!isAdmin($user)) {
+        http_response_code(403);
+        echo json_encode(['error' => 'Admin access required']);
+        return null;
+    }
+    return $user;
+}
+
+/**
  * Check if user is super admin
  */
 function isSuperAdmin($user) {

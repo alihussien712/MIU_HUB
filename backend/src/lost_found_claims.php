@@ -10,10 +10,8 @@ require_once __DIR__ . '/db.php';
 function createLostFoundClaim($data) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
 
@@ -135,10 +133,8 @@ function createLostFoundClaim($data) {
 function getLostFoundClaims($postId) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
 
@@ -198,10 +194,8 @@ function getLostFoundClaims($postId) {
 function deleteLostFoundClaim($postId, $claimType) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
 
@@ -254,10 +248,8 @@ function deleteLostFoundClaim($postId, $claimType) {
 function getUserClaimStatus($postId) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
 

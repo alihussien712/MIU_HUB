@@ -38,10 +38,8 @@ function verifyGroupMembership($groupId) {
 function createGroup($data, $files = []) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     
@@ -97,10 +95,8 @@ function createGroup($data, $files = []) {
 function getUserGroups() {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     
@@ -206,10 +202,8 @@ function getGroupMessages($groupId) {
 function sendGroupMessage($data) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     
@@ -251,10 +245,8 @@ function sendGroupMessage($data) {
 function joinGroup($groupId) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
 
@@ -276,10 +268,8 @@ function joinGroup($groupId) {
 function leaveGroup($groupId) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     
@@ -297,10 +287,8 @@ function leaveGroup($groupId) {
 function addMessageReaction($messageId, $data) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     
@@ -334,10 +322,8 @@ function addMessageReaction($messageId, $data) {
 function setTypingIndicator($data) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
     
@@ -371,10 +357,8 @@ function setTypingIndicator($data) {
 function getTypingIndicators($conversationId) {
     global $pdo;
     
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
 

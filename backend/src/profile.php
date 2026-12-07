@@ -10,10 +10,8 @@ require_once __DIR__ . '/db.php';
 function uploadProfilePicture($files) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
 
@@ -136,10 +134,8 @@ function getOnlineUsers() {
 function updateProfile($data, $files = []) {
     global $pdo;
 
-    $user = getUserFromJwt();
+    $user = auth_require_user();
     if (!$user) {
-        http_response_code(401);
-        echo json_encode(['error' => 'Unauthorized']);
         return;
     }
 
